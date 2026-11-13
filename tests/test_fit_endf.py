@@ -380,6 +380,7 @@ class OptimiserTests(unittest.TestCase):
                 abundances={},
                 energies=energies,
                 cross_section=sigma,
+                resonance_energies=np.array([centre]),
             )
         truth = np.zeros(len(symbols))
         truth[3] = 1.0

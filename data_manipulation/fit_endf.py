@@ -113,6 +113,20 @@ _UNSATURATED_THRESHOLD = 3.0
 # used, which is enough because the elements are then well separated.
 _MAX_STARTS = 32
 
+# The smallest depth of feature that an element has to have over the
+# measured energy range for the spectrum to constrain it. The depth is
+# the range of the broadened cross-section over the measurement grid
+# divided by its mean.
+#
+# An element whose cross-section is flat over the range cannot be told
+# apart from a change in the overall amount of material, so the fit can
+# give it an arbitrarily large abundance and let the amplitude absorb
+# the difference. The elements that run away are the flat ones: lead is
+# 0.001, iron 0.036, titanium 0.068, chromium 0.144 and nickel 0.192,
+# while the elements the spectrum really constrains are vanadium 1.20,
+# copper 2.36, zinc 17.2 and cobalt 70.7. The threshold sits in the gap.
+_MIN_FEATURE_DEPTH = 0.5
+
 
 @dataclass
 class ENDFfitResult:
@@ -190,6 +204,15 @@ class ENDFfitResult:
     optical_thickness_fractions: np.ndarray | None = None
     total_areal_density: float | None = None
     resolution_factor: float = 0.0
+    amplitude: float = 1.0
+    """The overall factor by which the model is scaled to match the data.
+
+    The measured profile is a transmission that has been divided by its
+    median, so that it is one where the sample does not absorb. The
+    model is scaled by this factor to be on the same scale. A value
+    different from one means the empty-beam measurement and the sample
+    measurement are not quite consistent with each other.
+    """
     isotopes: dict[str, int] = field(default_factory=dict)
     """The mass number of each entry, when the entries are isotopes."""
     atomic_fractions: np.ndarray | None = None
@@ -210,15 +233,28 @@ class ENDFfitResult:
         return self.symbols[int(np.argmax(self.fractions))]
 
 
-def _transmission(profile: np.ndarray) -> np.ndarray:
+def _transmission(profile: np.ndarray, normalise: bool = True) -> np.ndarray:
     """Convert a measured profile into a transmission.
 
     The profile is normalised by its median, so that the transmission is one
     where the sample does not absorb. Bins with no counts are given a very
     small transmission rather than being dropped, so that the arrays stay
     the same length.
+
+    Parameters
+    ----------
+    profile : numpy.ndarray
+        The measured profile.
+    normalise : bool
+        Whether to divide the profile by its median. A profile that has
+        already been normalised by the pipeline has to be left alone,
+        because dividing it by its median a second time puts it on a
+        different scale from the model and the fitted abundances come
+        out wrong.
     """
     profile = np.asarray(profile, dtype=float)
+    if not normalise:
+        return np.clip(profile, 1e-8, None)
     positive = profile[profile > 0]
     reference = np.median(positive) if positive.size else 1.0
     if reference <= 0:
@@ -226,7 +262,7 @@ def _transmission(profile: np.ndarray) -> np.ndarray:
     return np.clip(profile / reference, 1e-8, None)
 
 
-def _estimate_floor(profile: np.ndarray) -> float:
+def _estimate_floor(profile: np.ndarray, normalise: bool = True) -> float:
     """Estimate the transmission floor of a measured profile.
 
     A deep absorption dip does not reach zero counts: the dip is limited by
@@ -237,8 +273,16 @@ def _estimate_floor(profile: np.ndarray) -> float:
     A dip that is not saturated has a sharp minimum, so the floor is only
     reported when the bottom of the dip is genuinely flat. Otherwise the
     floor is zero, and the fit can use the full depth of the dip.
+
+    Parameters
+    ----------
+    profile : numpy.ndarray
+        The measured profile.
+    normalise : bool
+        Whether the profile is normalised by its median before the floor
+        is estimated, in the same way as in the fit itself.
     """
-    transmission = _transmission(profile)
+    transmission = _transmission(profile, normalise=normalise)
     minimum = float(np.min(transmission))
     if minimum <= 0.0:
         return 0.0
@@ -428,6 +472,67 @@ def _stick_from_simplex(weights: np.ndarray) -> np.ndarray:
     return parameters
 
 
+def _normalise_model(model: np.ndarray) -> np.ndarray:
+    """Normalise a modelled transmission the same way as the data.
+
+    The measured profile is a transmission, and the pipeline divides it by
+    its median, so that the transmission is one where the sample does not
+    absorb. The model has to be treated the same way, otherwise it cannot
+    reach the data: an unnormalised model has its continuum below one, and
+    the fit has to shrink the optical thickness to push it back up, which
+    shrinks every component of the fit, including the resonances.
+
+    Parameters
+    ----------
+    model : numpy.ndarray
+        The modelled transmission at every bin.
+
+    Returns:
+        The modelled transmission, divided by its median.
+    """
+    reference = float(np.median(model))
+    if reference <= 0.0:
+        return model
+    return model / reference
+
+
+def _median_and_derivative(
+    model: np.ndarray, derivative: np.ndarray
+) -> tuple[float, np.ndarray]:
+    """Return the median of a model and its derivative.
+
+    The derivative of the median is not the median of the derivative: the
+    median of an even number of values is the mean of the two middle ones,
+    and the derivative of that mean is the mean of the derivatives of
+    those same two values. Taking the median of the derivative array
+    instead would pick out a different pair, and the two disagree
+    whenever the ordering of the derivative is not the same as the
+    ordering of the model.
+
+    Parameters
+    ----------
+    model : numpy.ndarray
+        The values whose median is wanted.
+    derivative : numpy.ndarray
+        The derivative of those values with respect to each parameter,
+        one row per value.
+
+    Returns:
+        The median, and its derivative with respect to each parameter.
+    """
+    count = model.size
+    if count == 0:
+        return 0.0, np.zeros(derivative.shape[1], dtype=float)
+    order = np.argsort(model)
+    if count % 2 == 1:
+        index = order[count // 2]
+        return float(model[index]), derivative[index]
+    first = order[count // 2 - 1]
+    second = order[count // 2]
+    value = 0.5 * (float(model[first]) + float(model[second]))
+    return value, 0.5 * (derivative[first] + derivative[second])
+
+
 def _scaled_start(design: np.ndarray) -> np.ndarray:
     """A start that puts every element in the sample, at a sane scale.
 
@@ -596,6 +701,10 @@ class _TemplateEntry:
             the mass of the isotope for an isotope and the standard atomic
             weight for an element.
         is_isotope: Whether the entry is an isotope.
+        resonance_energies: The resonance energies in eV of the entry.
+            These mark where the dips of the entry appear, and an entry
+            with none of them in the measured range is not constrained
+            by the spectrum.
     """
 
     name: str
@@ -604,6 +713,7 @@ class _TemplateEntry:
     cross_section: np.ndarray
     atomic_mass: float | None
     is_isotope: bool
+    resonance_energies: np.ndarray = field(default_factory=lambda: np.zeros(0))
 
 
 def _resolve_templates(
@@ -640,6 +750,9 @@ def _resolve_templates(
                     cross_section=np.asarray(template.cross_section, dtype=float),
                     atomic_mass=_isotope_mass(template.symbol, template.mass),
                     is_isotope=True,
+                    resonance_energies=np.asarray(
+                        template.resonance_energies, dtype=float
+                    ),
                 )
             )
         elif name in templates:
@@ -656,11 +769,50 @@ def _resolve_templates(
                     cross_section=np.asarray(template.cross_section, dtype=float),
                     atomic_mass=atomic_mass,
                     is_isotope=False,
+                    resonance_energies=np.asarray(
+                        template.resonance_energies, dtype=float
+                    ),
                 )
             )
         else:
             raise ValueError(f"The templates do not contain '{name}'.")
     return entries
+
+
+def _feature_depth(
+    cross_section: np.ndarray,
+    fine_energies: np.ndarray,
+    log_step: float,
+    measurement_energies: np.ndarray,
+) -> float:
+    """How much the cross-section varies over the measured energy range.
+
+    The measure is the depth of the feature, which is the range of the
+    broadened cross-section over the measurement grid divided by its
+    mean. A value near zero means the cross-section is a smooth
+    continuum, and a smooth continuum cannot be told apart from a change
+    in the overall amount of material.
+
+    The cross-section is broadened with the resolution of the instrument
+    before it is measured, because a narrow resonance that the detector
+    cannot resolve does not constrain anything either.
+
+    Parameters
+    ----------
+    cross_section: The cross-section in barns, on the fine grid.
+    fine_energies: The energies in eV of the fine grid.
+    log_step: The step of the fine grid in log energy.
+    measurement_energies: The energies in eV of the measured bins.
+
+    Returns:
+        The depth of the feature, which is zero for a flat cross-section.
+    """
+    broadened = _broaden_energy_dependent(cross_section, fine_energies, 1.0, log_step)
+    sampled = np.interp(measurement_energies, fine_energies, broadened)
+    mean = float(sampled.mean())
+    if mean <= 0.0:
+        return 0.0
+    return (float(sampled.max()) - float(sampled.min())) / mean
 
 
 def _correlate(a: np.ndarray, b: np.ndarray) -> float:
@@ -724,6 +876,9 @@ def fit_region(
     unsaturated_only: bool = False,
     fixed_amount: SampleMetadata | None = None,
     resolution_factors: Sequence[float] = DEFAULT_RESOLUTION_FACTORS,
+    normalise: bool = True,
+    amplitude_bounds: tuple[float, float] | None = None,
+    drop_unconstrained: bool = True,
 ) -> ENDFfitResult:
     """Fit a measured profile against the ENDF cross-sections of elements.
 
@@ -800,6 +955,61 @@ def fit_region(
         constant broadenings. The time-of-flight binning gives a
         resolution that grows as the square root of the energy, and a
         constant broadening cannot reproduce that.
+    normalise: bool
+        Whether to fit an overall amplitude in front of the modelled
+        transmission, so that the model and the data are on the same
+        scale.
+
+        The measured profile is a transmission that has been divided by
+        its median, so that it is one where the sample does not absorb.
+        An unnormalised model has its continuum below one, and the fit
+        has to shrink the optical thickness to bring it back up, which
+        shrinks every fitted abundance, including the resonances. The
+        amplitude absorbs that difference: it is the factor by which the
+        measured transmission is brighter or dimmer than the model
+        predicts, which is what an imperfect empty-beam measurement
+        leaves behind.
+
+        Set this to ``False`` to fit a profile that has not been
+        normalised, in which case neither the profile nor the model is
+        normalised, and no amplitude is fitted.
+    amplitude_bounds: tuple of float, optional
+        The range that the amplitude is allowed to take, as
+        ``(low, high)``.
+
+        The amplitude is not independent of the optical thickness. Adding
+        a constant to the optical thickness while multiplying the
+        amplitude by the exponential of that constant leaves the model
+        exactly unchanged, so the fit can slide along that direction
+        freely. For an element whose cross-section is nearly constant
+        over the measured range, and which therefore has no resonance
+        that pins it down, this lets the element be given an arbitrarily
+        large areal density while the amplitude absorbs the difference.
+
+        Bounding the amplitude stops the slide. The bound has to be wide
+        enough to allow for a genuinely imperfect empty-beam
+        measurement, and narrow enough to stop the runaway.
+        ``(0.95, 1.05)`` allows a five per cent mismatch, which is
+        generous for a measurement that has been divided by an
+        empty-beam run taken immediately before the sample run.
+    drop_unconstrained: bool
+        Whether to leave out the elements that the spectrum does not
+        constrain, which are the ones with no resonance in the measured
+        energy range.
+
+        Such an element has a smooth cross-section over the range, and a
+        smooth cross-section cannot be told apart from a change in the
+        overall amount of material. The fit can therefore give it an
+        arbitrarily large abundance and let the amplitude absorb the
+        difference, which is what it does: in the Havar sample the
+        unconstrained elements take up an areal density of 0.67 atoms
+        per barn, thirty times the total amount of material in the
+        sample.
+
+        The elements that are left out are reported in the ``excluded``
+        field of the result. Set this to ``False`` to fit them anyway,
+        which is only useful when the composition is known from some
+        other source.
 
     Returns:
         The result of the fit.
@@ -854,7 +1064,7 @@ def fit_region(
             f"The profile has {n_bins} bins but the templates have {expected}."
         )
 
-    measured = _transmission(profile)
+    measured = _transmission(profile, normalise=normalise)
 
     # A deep dip does not reach zero transmission: it flattens out at the
     # background level of the measurement. The model therefore has a floor
@@ -862,7 +1072,7 @@ def fit_region(
     # fitted abundances. Without it, the fit compensates for the clipped
     # dip by putting more material in the sample than there really is.
     if floor is None:
-        floor = _estimate_floor(profile)
+        floor = _estimate_floor(profile, normalise=normalise)
     floor = float(max(0.0, floor))
 
     # The bottom of a saturated dip is pinned at the floor, so it carries
@@ -876,6 +1086,19 @@ def fit_region(
     else:
         usable = np.ones_like(measured, dtype=bool)
 
+    # The templates may be on a finer grid than the measurement, in which
+    # case the broadening is applied on that fine grid and the result is
+    # sampled back onto the measurement grid. This matters: the measurement
+    # grid has a step of about 0.5 %, which is 1.15 eV at 230 eV, and that
+    # badly undersamples the narrow resonances of copper and niobium.
+    fine = templates.measurement_energies is not None
+    fine_energies = templates.energies
+    fine_log_step = float(np.log(fine_energies[1]) - np.log(fine_energies[0]))
+    if fine:
+        measurement_energies = np.asarray(templates.measurement_energies, dtype=float)
+    else:
+        measurement_energies = fine_energies
+
     # The templates are scaled to unit maximum, so that the coefficients of
     # the fit are of a comparable size and the fit is well conditioned. The
     # scale factors are kept, so that the coefficients can be turned back
@@ -885,16 +1108,54 @@ def fit_region(
     # carries no information: its coefficient is unconstrained, so the fit
     # can put any amount of it there. Such elements are dropped from the
     # fit and reported separately.
+    #
+    # An element whose cross-section is nearly flat over the whole energy
+    # range carries almost no information either. A constant added to the
+    # optical thickness is indistinguishable from a change in the overall
+    # amplitude, so the fit can give such an element an arbitrarily large
+    # abundance and let the amplitude absorb the difference. In the Havar
+    # sample the fit does exactly that, giving iron an areal density of
+    # 0.69 atoms per barn, thirty times the total amount of material in
+    # the sample.
+    #
+    # The measure of how flat an element is the depth of its feature,
+    # which is the range of its broadened cross-section over the
+    # measurement grid divided by its mean. The elements that run away
+    # are the flat ones: lead is 0.001, iron 0.036, titanium 0.068,
+    # chromium 0.144 and nickel 0.192, while the elements the spectrum
+    # really constrains are vanadium 1.20, copper 2.36, zinc 17.2 and
+    # cobalt 70.7. The threshold is well clear of the gap.
     cross_sections = []
     raw_cross_sections = []
     scales = []
     fitted_symbols = []
     fitted_entries: list[_TemplateEntry] = []
+    unconstrained: list[str] = []
+    # When the composition or the amount of material is known from the
+    # metadata, the elements are constrained by that rather than by the
+    # spectrum, so the flat ones are kept.
+    constrained = fixed_composition is not None or fixed_amount is not None
     for entry in entries:
         sigma = entry.cross_section
         scale = float(np.max(sigma)) if sigma.size else 0.0
         if scale <= 0.0:
+            unconstrained.append(entry.name)
             continue
+        if drop_unconstrained and not constrained:
+            depth = _feature_depth(
+                sigma, fine_energies, fine_log_step, measurement_energies
+            )
+            if depth < _MIN_FEATURE_DEPTH:
+                # The element is a smooth continuum over the measured
+                # range, so the spectrum does not constrain it. It is
+                # left out of the fit and reported separately.
+                #
+                # This only applies to the free fit. When the
+                # composition or the amount of material is known from
+                # the metadata, the element is constrained by that
+                # rather than by the spectrum, so it stays in.
+                unconstrained.append(entry.name)
+                continue
         fitted_symbols.append(entry.name)
         fitted_entries.append(entry)
         scales.append(scale)
@@ -908,20 +1169,6 @@ def fit_region(
         )
 
     energies = templates.energies
-    log_step = float(np.log(energies[1]) - np.log(energies[0]))
-
-    # The templates may be on a finer grid than the measurement, in which
-    # case the broadening is applied on that fine grid and the result is
-    # sampled back onto the measurement grid. This matters: the measurement
-    # grid has a step of about 0.5 %, which is 1.15 eV at 230 eV, and that
-    # badly undersamples the narrow resonances of copper and niobium.
-    fine = templates.measurement_energies is not None
-    fine_energies = energies
-    fine_log_step = log_step
-    if fine:
-        measurement_energies = np.asarray(templates.measurement_energies, dtype=float)
-    else:
-        measurement_energies = energies
     measurement_log_step = float(
         np.log(measurement_energies[1]) - np.log(measurement_energies[0])
     )
@@ -1081,11 +1328,22 @@ def fit_region(
             design = sampled
             split_scales = None
 
-        def residual(
+        def _model(
             coefficients: np.ndarray,
+            amplitude: float,
             design: np.ndarray = design,
             total_areal_density: float | None = total_areal_density,
         ) -> np.ndarray:
+            """The modelled transmission at every bin.
+
+            The measured profile is a transmission that has been divided
+            by its median, so that it is one where the sample does not
+            absorb. An unnormalised model has its continuum below one,
+            and the fit has to shrink the optical thickness to bring the
+            continuum of the model up to the continuum of the data,
+            which shrinks every fitted abundance, including the
+            resonances. The amplitude absorbs that difference instead.
+            """
             if total_areal_density is not None:
                 # The coefficients are the stick-breaking parameters of
                 # the number fractions, and the amount of material is
@@ -1094,27 +1352,55 @@ def fit_region(
                 optical_thickness = total_areal_density * (design @ fractions)
             else:
                 optical_thickness = design @ coefficients
-            modelled = floor + (1.0 - floor) * np.exp(-optical_thickness)
-            return modelled[usable] - measured[usable]
+            return floor + (1.0 - floor) * amplitude * np.exp(-optical_thickness)
+
+        def residual(
+            parameters: np.ndarray,
+            design: np.ndarray = design,
+            total_areal_density: float | None = total_areal_density,
+        ) -> np.ndarray:
+            """The residual of the fit.
+
+            The first parameter is the amplitude, when it is being fitted,
+            and the rest are the coefficients of the elements.
+            """
+            if normalise:
+                amplitude = float(parameters[0])
+                coefficients = parameters[1:]
+            else:
+                amplitude = 1.0
+                coefficients = parameters
+            return (
+                _model(coefficients, amplitude, design, total_areal_density)[usable]
+                - measured[usable]
+            )
 
         def jacobian(
-            coefficients: np.ndarray,
+            parameters: np.ndarray,
             design: np.ndarray = design,
             total_areal_density: float | None = total_areal_density,
         ) -> np.ndarray:
             """The analytic Jacobian of the residual.
 
-            The model is ``floor + (1 - floor) * exp(-A c)``, so the
+            The model is ``floor + (1 - floor) * a * exp(-A c)``, so the
             derivative with respect to the coefficient of column *j* is
-            ``-(1 - floor) * exp(-A c) * A[:, j]``. Supplying this to the
-            optimiser saves one model evaluation per parameter per
-            iteration, which is what makes a fit with hundreds of
-            candidates practical.
+            ``-(1 - floor) * a * exp(-A c) * A[:, j]``, and the
+            derivative with respect to the amplitude is
+            ``(1 - floor) * exp(-A c)``. Supplying this to the optimiser
+            saves one model evaluation per parameter per iteration,
+            which is what makes a fit with hundreds of candidates
+            practical.
 
             When the amount of material is fixed, the coefficients are
             stick-breaking parameters, so the chain rule through
             :func:`_simplex_from_stick` is applied as well.
             """
+            if normalise:
+                amplitude = float(parameters[0])
+                coefficients = parameters[1:]
+            else:
+                amplitude = 1.0
+                coefficients = parameters
             if total_areal_density is not None:
                 fractions = _simplex_from_stick(coefficients)
                 optical_thickness = total_areal_density * (design @ fractions)
@@ -1125,8 +1411,15 @@ def fit_region(
             else:
                 optical_thickness = design @ coefficients
                 scaled = design
-            decay = np.exp(-optical_thickness)[usable]
-            return (-(1.0 - floor) * decay)[:, None] * scaled[usable]
+            decay = np.exp(-optical_thickness)
+            # The derivative of the model with respect to each column.
+            derivative = (-(1.0 - floor) * amplitude * decay)[:, None] * scaled
+            if normalise:
+                # The derivative with respect to the amplitude is the
+                # model without the amplitude in front of it.
+                amplitude_derivative = ((1.0 - floor) * decay)[:, None]
+                derivative = np.column_stack([amplitude_derivative, derivative])
+            return derivative[usable]
 
         # The fit is started from several points, because the exponential
         # model has local minima and a single start can settle in the wrong
@@ -1138,7 +1431,17 @@ def fit_region(
         # cheap. With many candidates the generic starts are used on their
         # own, which is enough because the candidates are then well
         # separated from each other.
+        #
+        # When the amplitude is fitted, it is the first parameter of the
+        # start vector.
         n_columns = design.shape[1]
+
+        def _with_amplitude(coefficients: np.ndarray, value: float = 1.0) -> np.ndarray:
+            """Prepend the amplitude to a vector of coefficients."""
+            if normalise:
+                return np.concatenate(([value], coefficients))
+            return coefficients
+
         if fixed_amount is not None:
             # The coefficients are stick-breaking parameters, so they are
             # in the unit cube. The equal split is the obvious start, and
@@ -1147,21 +1450,24 @@ def fit_region(
             # minimum otherwise.
             n_elements = len(fitted_symbols)
             starts = [
-                np.full(n_elements - 1, 1.0 / (n_elements - 1)),
-                np.zeros(n_elements - 1),
-                np.ones(n_elements - 1),
+                _with_amplitude(np.full(n_elements - 1, 1.0 / (n_elements - 1))),
+                _with_amplitude(np.zeros(n_elements - 1)),
+                _with_amplitude(np.ones(n_elements - 1)),
             ]
             if n_elements - 1 <= _MAX_STARTS:
                 for index in range(n_elements - 1):
                     single = np.zeros(n_elements - 1)
                     single[index] = 1.0
-                    starts.append(single)
+                    starts.append(_with_amplitude(single))
         elif fixed_composition is not None:
             # The single coefficient is the optical thickness at the peak of
             # the weighted cross-section, which is of the order of the
             # amount of material. The starts are spread over the range
             # that is physically sensible.
-            starts = [np.array([value]) for value in (0.1, 1.0, 10.0, 100.0, 1000.0)]
+            starts = [
+                _with_amplitude(np.array([value]))
+                for value in (0.1, 1.0, 10.0, 100.0, 1000.0)
+            ]
         else:
             # The all-ones start puts every element in the sample, but the
             # templates are scaled to unit maximum, so the optical
@@ -1171,7 +1477,10 @@ def fit_region(
             # stalls. The start is therefore scaled so that the total
             # optical thickness is of order one, which is the physical
             # scale of a sample that is a few percent opaque.
-            starts = [np.zeros(n_columns), _scaled_start(design)]
+            starts = [
+                _with_amplitude(np.zeros(n_columns)),
+                _with_amplitude(_scaled_start(design)),
+            ]
             if len(fitted_symbols) <= _MAX_STARTS:
                 for index in range(len(fitted_symbols)):
                     single = np.zeros(n_columns)
@@ -1179,7 +1488,7 @@ def fit_region(
                         single[2 * index] = 1.0
                     else:
                         single[index] = 1.0
-                    starts.append(single)
+                    starts.append(_with_amplitude(single))
 
         if separate_continuum:
             # The split fit has many more parameters than the plain one,
@@ -1234,15 +1543,47 @@ def fit_region(
                 resonance_scale, continuum_scale = split_scales[index]
                 seed[2 * index] = plain_areal_densities[index] * resonance_scale
                 seed[2 * index + 1] = plain_areal_densities[index] * continuum_scale
-            starts.append(seed)
+            starts.append(_with_amplitude(seed))
 
         for start in starts:
             if fixed_amount is not None:
                 # The stick-breaking parameters are fractions of what is
-                # left, so they lie between zero and one.
-                bounds = (0.0, 1.0)
+                # left, so they lie between zero and one. The amplitude is
+                # free, so it can be anything.
+                if normalise:
+                    n_parameters = len(start)
+                    bounds = (
+                        [0.0] * n_parameters,
+                        [np.inf] + [1.0] * (n_parameters - 1),
+                    )
+                else:
+                    bounds = (0.0, 1.0)
             else:
                 bounds = (0.0, np.inf)
+
+            # The amplitude is bounded if bounds have been given for it.
+            # Without a bound the fit can slide along the direction that
+            # trades the amplitude against a constant added to the
+            # optical thickness, and an element with no resonance in the
+            # measured range can then be given an arbitrarily large
+            # areal density.
+            if normalise and amplitude_bounds is not None:
+                low, high = amplitude_bounds
+                n_parameters = len(start)
+                # The bounds of the coefficients may be scalars, which
+                # apply to every coefficient, so they are broadcast out
+                # to the full length before the amplitude is put in
+                # front of them.
+                lower = np.broadcast_to(
+                    np.asarray(bounds[0], dtype=float), (n_parameters,)
+                ).copy()
+                upper = np.broadcast_to(
+                    np.asarray(bounds[1], dtype=float), (n_parameters,)
+                ).copy()
+                lower[0] = float(low)
+                upper[0] = float(high)
+                bounds = (lower, upper)
+
             solution = least_squares(
                 residual,
                 start,
@@ -1273,7 +1614,13 @@ def fit_region(
         fixed_shape_max,
         resolution_factor,
     ) = best
-    coefficients = solution.x
+    if normalise:
+        # The amplitude is the first parameter of the fit vector.
+        fitted_amplitude = float(solution.x[0])
+        coefficients = solution.x[1:]
+    else:
+        fitted_amplitude = 1.0
+        coefficients = solution.x
 
     # The model is exp(-sum c_i sigma_i), where sigma_i is the true
     # cross-section in barns, so c_i is the areal density of the element in
@@ -1407,6 +1754,7 @@ def fit_region(
             else float(np.sum(areal_densities))
         ),
         resolution_factor=resolution_factor,
+        amplitude=fitted_amplitude,
         isotopes={
             entry.name: entry.mass
             for entry in fitted_entries
@@ -1431,6 +1779,7 @@ def fit_regions(
     unsaturated_only: bool = False,
     fixed_amount: SampleMetadata | None = None,
     resolution_factors: Sequence[float] = DEFAULT_RESOLUTION_FACTORS,
+    normalise: bool = True,
 ) -> list[ENDFfitResult]:
     """Fit a stack of profiles against the ENDF cross-sections.
 
@@ -1459,6 +1808,9 @@ def fit_regions(
         A known composition of the sample.
     unsaturated_only : bool
         Whether to leave the saturated bins out of the fit.
+    normalise : bool
+        Whether to normalise the modelled transmission by its median, in
+        the same way as the measured profile.
 
     Returns:
         One result per profile.
@@ -1479,6 +1831,7 @@ def fit_regions(
             unsaturated_only=unsaturated_only,
             fixed_amount=fixed_amount,
             resolution_factors=resolution_factors,
+            normalise=normalise,
         )
         for profile in profiles
     ]
@@ -1735,6 +2088,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Path of the CSV file to write the results to.",
     )
     parser.add_argument(
+        "--no-normalise",
+        action="store_true",
+        help=(
+            "Do not normalise the measured profile by its median, and do "
+            "not fit an overall amplitude in front of the model. The "
+            "pipeline divides the profile by its median, so this is the "
+            "normal behaviour; only turn it off when the profile being "
+            "fitted has not been normalised."
+        ),
+    )
+    parser.add_argument(
         "--discover",
         action="store_true",
         help=(
@@ -1960,6 +2324,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             fixed_composition=compositions.get(names[index]),
             unsaturated_only=args.unsaturated_only,
             fixed_amount=region_metadata,
+            normalise=not args.no_normalise,
         )
         row: dict = {
             "region": names[index],

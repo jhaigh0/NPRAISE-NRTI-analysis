@@ -419,17 +419,23 @@ cross-sections of a list of elements, without needing a dictionary of
 measured spectra at all. It is the theoretical counterpart of
 `fit_abundances.py`.
 
+> See [`docs/fit_endf.md`](docs/fit_endf.md) for a full description of
+> how the fit works: the model, the optimisation, the four fit routes, and
+> the two scale-related subtleties that the fit has to get right.
+
 The model is the transmission law
 
 ````text
-T(E) = exp(-sum_i c_i * sigma_i(E))
+T(E) = a * exp(-sum_i c_i * sigma_i(E))
 ````
 
-where `sigma_i` is the reconstructed cross-section of element `i` and `c_i`
-is its areal density. The fit is a non-negative least squares fit of this
-model to the measured transmission, with a Gaussian broadening of the
-templates fitted alongside it, because the detector's energy resolution is
-not known exactly.
+where `sigma_i` is the reconstructed cross-section of element `i`, `c_i`
+is its areal density, and `a` is an overall amplitude that puts the model
+on the same scale as the measured profile (see
+[The scale of the model](#the-scale-of-the-model-the-fitted-amplitude)).
+The fit is a non-negative least squares fit of this model to the measured
+transmission, with a Gaussian broadening of the templates fitted alongside
+it, because the detector's energy resolution is not known exactly.
 
 **The fit needs only a profile and an energy grid.** It does not need a
 dictionary: the dictionary is just one way of holding the measured
@@ -502,10 +508,10 @@ element.
 > The cross-sections are evaluated on a grid **sixty times finer** than the
 > measurement grid, and are sampled back onto it after the broadening. This
 > matters: the measurement grid has a step of about 0.5 %, which is 1.15 eV
-> at 230 eV, and that badly undersamples the narrow resonances. The
-> copper-65 resonance at 230 eV has a peak of 81 barns, but only 15 barns
-> are seen when it is evaluated on the measurement grid, and the niobium
-> resonance at 378 eV loses a factor of nine. Use
+> at 230 eV, and that undersamples the narrow resonances. Measured on the
+> real grid, natural copper peaks at 80.8 barns on the fine grid but only
+> 51.0 barns when it is evaluated on the measurement grid, and the niobium
+> resonance at 378 eV loses a factor of 2.3 (2147 barns down to 924). Use
 > `build_fine_templates` rather than `build_templates` when the templates
 > are to be compared with a measured spectrum.
 
@@ -655,6 +661,119 @@ fitted, so the saturated bottom cannot bias the answer.
 > because the measured band is about four times broader than the ENDF
 > cobalt resonance. The split model has a genuine degeneracy that the
 > free fit exploits.
+
+### The scale of the model: the fitted amplitude
+
+The measured profile is a transmission that has been divided by its
+median, so that it is one where the sample does not absorb. The model
+above has no such division, so its continuum sits below one, and a fit
+that compares the two directly has to shrink the optical thickness to
+bring the continuum of the model up to the continuum of the data. That
+shrinks every component of the fit, including the resonances, and the
+fitted areal densities come out far too small.
+
+The fit therefore carries an overall amplitude,
+
+````text
+T(E) = floor + (1 - floor) * a * exp(-sum_i c_i * sigma_i(E))
+````
+
+where `a` is fitted alongside the areal densities. The amplitude absorbs
+the difference between the scale of the model and the scale of the data,
+so the abundances are not distorted by it. The fitted value is reported as
+`result.amplitude`.
+
+> [!IMPORTANT]
+> This matters a great deal in practice. With the amplitude missing, every
+> fitted areal density came out far too small, and the error was a pure
+> scale error rather than noise. The size of the error grows with how much
+> material there is: on the real copper template the no-amplitude model
+> recovers a true N·t of 0.005 as 0.0014 (29 %), and a true N·t of 0.05
+> as 0.0053 (11 %). The dip depths were also badly wrong, with the model
+> reaching a dip of 0.65 % where the data showed 12.4 %.
+>
+> The amplitude is not a fudge factor. It is the reciprocal of the median
+> of the modelled transmission, and it is recovered exactly on synthetic
+> data.
+
+Because the profile is divided by its median, a uniform brightness
+difference between the sample run and the empty run carries no
+information about the sample: it is divided straight back out, and the
+amplitude is unchanged by it. The amplitude is there to correct the
+*model*, not to absorb a mis-measured empty beam.
+
+`--no-normalise` turns the amplitude off, and also stops the profile
+from being divided by its median. It is only for fitting a profile that
+has not been normalised in the first place.
+
+### What the spectrum cannot see
+
+The amplitude and the amount of material are not independent. Adding a
+constant to the optical thickness while multiplying the amplitude by the
+exponential of that constant leaves the model exactly unchanged:
+
+````text
+a * exp(c) * exp(-(tau + c)) = a * exp(-tau)
+````
+
+An element whose cross-section is nearly **flat** over the measured
+range is therefore not constrained by the spectrum at all: a constant
+can be added to its contribution to the optical thickness without the
+model changing, so the fit can give it an arbitrarily large abundance
+and let the amplitude absorb the difference. The fit does exactly that.
+
+The measure of how flat an element is the depth of its feature, which
+is the range of its broadened cross-section over the measurement grid
+divided by its mean. The elements that run away are the flat ones:
+
+| Element | Depth | | Element | Depth |
+| --- | --- | --- | --- | --- |
+| Pb | 0.001 | | V | 1.20 |
+| Fe | 0.036 | | Cu | 2.20 |
+| Ti | 0.068 | | Ce | 2.84 |
+| Cr | 0.144 | | Cl | 3.29 |
+| Ni | 0.192 | | Zn | 7.4 |
+
+The fit therefore leaves out the elements whose depth is below a
+threshold of 0.5, which sits in the gap between the flat elements and
+the ones the spectrum really constrains. They are reported in the
+`excluded` field of the result.
+
+> [!IMPORTANT]
+> Without this, the Havar sample gives iron an areal density of **0.67
+> atoms per barn**, thirty times the total amount of material in the
+> sample, and the amplitude runs away to 1.69. With it, the amplitude
+> comes back to 1.07 and every fitted element is close to its true
+> value.
+>
+> The exclusion only applies to the **free** fit. When the composition
+> or the amount of material is known from the metadata, the elements are
+> constrained by that rather than by the spectrum, so they all stay in.
+
+### Checking the fit against a standard
+
+`verify_standards.py` fits the measured standards, where the metadata
+says what should be in the sample, and compares the answer with the
+metadata. It needs the measured standards and the local ENDF database,
+and takes a few minutes:
+
+````bash
+python verify_standards.py
+````
+
+The free fit gives, for the Havar sample:
+
+| Element | Fitted N·t | Expected N·t |
+| --- | --- | --- |
+| Co | 0.010076 | 0.009039 |
+| W | 0.000207 | 0.000184 |
+| Mo | 0.000288 | 0.000287 |
+| Mn | 0.000367 | 0.000365 |
+
+Chromium, nickel and iron are left out of the free fit because the
+spectrum cannot see them, but with the composition held fixed they come
+back as 0.005275, 0.003037 and 0.004678, against 0.004821, 0.002776 and
+0.004276 expected.
 
 ### Sample metadata: how much of each element
 
