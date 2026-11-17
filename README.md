@@ -434,8 +434,9 @@ is its areal density, and `a` is an overall amplitude that puts the model
 on the same scale as the measured profile (see
 [The scale of the model](#the-scale-of-the-model-the-fitted-amplitude)).
 The fit is a non-negative least squares fit of this model to the measured
-transmission, with a Gaussian broadening of the templates fitted alongside
-it, because the detector's energy resolution is not known exactly.
+transmission, with the templates broadened by the **measured** resolution
+of the instrument. The resolution is not fitted; see
+[the resolution is measured, not fitted](#the-resolution-is-measured-not-fitted).
 
 **The fit needs only a profile and an energy grid.** It does not need a
 dictionary: the dictionary is just one way of holding the measured
@@ -520,15 +521,15 @@ element.
 Fitting every measured region of the dictionary against the local ENDF
 database gives the correct element for six of the seven regions:
 
-| Region | Dominant | Fraction | Broadening |
-| --- | --- | --- | --- |
-| `Ag/Ag` | Ag | 0.976 | 1.0% |
-| `Au/Au_1foil` | Au | 1.000 | 1.0% |
-| `In/In` | In | 1.000 | 1.0% |
-| `Zn/Zn` | Zn | 1.000 | 1.0% |
-| `Cu/Cu` | Cu | 0.982 | 0.2% |
-| `Nb/Nb_disk_right` | Nb | 1.000 | 0.5% |
-| `Fe/Fe_7f` | Ag | 0.680 | 3.0% |
+| Region | Dominant | Fraction |
+| --- | --- | --- |
+| `Ag/Ag` | Ag | 0.976 |
+| `Au/Au_1foil` | Au | 0.985 |
+| `In/In` | In | 0.997 |
+| `Zn/Zn` | Zn | 0.849 |
+| `Cu/Cu` | Cu | 0.940 |
+| `Nb/Nb_disk_right` | Nb | 0.964 |
+| `Fe/Fe_7f` | Ag | 0.584 |
 
 The iron region is the one that was already known to hold only noise, so
 there is nothing there for the fit to find.
@@ -765,14 +766,14 @@ The free fit gives, for the Havar sample:
 
 | Element | Fitted N·t | Expected N·t |
 | --- | --- | --- |
-| Co | 0.010076 | 0.009039 |
-| W | 0.000207 | 0.000184 |
-| Mo | 0.000288 | 0.000287 |
-| Mn | 0.000367 | 0.000365 |
+| Co | 0.010062 | 0.009039 |
+| W | 0.000201 | 0.000184 |
+| Mo | 0.000314 | 0.000287 |
+| Mn | 0.000366 | 0.000365 |
 
 Chromium, nickel and iron are left out of the free fit because the
 spectrum cannot see them, but with the composition held fixed they come
-back as 0.005275, 0.003037 and 0.004678, against 0.004821, 0.002776 and
+back as 0.005250, 0.003023 and 0.004656, against 0.004821, 0.002776 and
 0.004276 expected.
 
 ### Sample metadata: how much of each element
@@ -865,9 +866,74 @@ gains a `mass_fraction_<element>` column for each element.
 > predicts, and the shortfall is worst for the thickest samples. The
 > dominant cause is the energy resolution: the time-of-flight binning
 > gives a resolution that grows as the square root of the energy, and the
-> fit has to approximate it. The code tries the calculated flight-path
-> resolution alongside the constant broadenings, which improves the
-> calibration, but it does not remove it.
+> fit has to approximate it. The resolution has since been measured
+> directly from a gold foil run, and the code now uses the measured
+> value rather than a constant broadening, which improves the calibration
+> but does not remove the shortfall.
+
+### The resolution is measured, not fitted
+
+The resolution of the instrument was measured from the gold foil
+standard, so the fit does **not** search over it. The calibration uses
+the 60.2914 eV resonance of gold-197, because it is both strong and
+sharp: its cross-section is 28 % of the largest value in the range and
+its intrinsic width is 0.31 %. The 4.900 eV resonance, which is far
+stronger, is useless, because it is 2.8 % wide intrinsically and it
+saturates.
+
+| Contribution | Width |
+| --- | --- |
+| the time-of-flight binning | 0.265 % at 60 eV, growing as √E |
+| the moderator pulse | 0.367 % at 60 eV, growing as √E |
+| the analysis grid | 0.144 % |
+| the detector | 0.705 % |
+| **the total** | **0.850 % at 60 eV** |
+
+Two details matter here, and both were wrong before. A time-of-flight
+bin is a **box**, not a Gaussian, so the Gaussian of the same standard
+deviation is narrower by √12 — treating it as a Gaussian made the
+resolution 3.46 times too wide. And the **analysis grid** is a
+broadening term of its own, because binning averages the spectrum over
+the width of the bin.
+
+The **moderator pulse** is the third √E term. The neutrons leave the
+spallation target moderated in a small water moderator, and they arrive
+at the detector spread over about 400 ns. That is a time uncertainty
+like the time-of-flight binning, so it gives a resolution that grows as
+√E, and it is added in quadrature with the binning. The value is the
+one quoted for the INES beamline in Marcucci *et al.*, *Scientific
+Reports* **15**, 19344 (2025), which is the instrument this data was
+measured on.
+
+The **total** is the quantity that is measured directly, as a single
+Gaussian, and it is the one that does not depend on how the resolution
+is split up. The gold foil gives only one usable probe — the 60.2914
+eV resonance — because the 4.900 eV one saturates and the 451.1114 eV
+one is lost in the noise. With one probe the split is not unique, so
+the width of the time-of-flight bin is held at its known value of 1 µs
+and the detector takes what is left.
+
+> [!NOTE]
+> The paper quotes the resolution of the beamline as
+> ΔE/E = 4·10⁻⁴·√E, from 4·10⁻⁴ at 1 eV to 4·10⁻² at 10 keV. That is
+> a *beamline* estimate, following Schillebeeckx *et al.* (JRC, 2014),
+> and it corresponds to a time uncertainty of about 340 ns — very close
+> to the 400 ns moderator pulse alone. It does **not** include the
+> detector's own resolution or the analysis grid, so it is not
+> directly comparable with the total measured here, which is larger at
+> low energy and comparable at high energy.
+
+> [!IMPORTANT]
+> The resolution is **not** fitted from the sample being analysed, and it
+> should not be. Fitting it does not measure it: the three standards
+> each prefer a different resolution, differing by a factor of 2.3,
+> because the search absorbs whatever the model does not explain into
+> the width. On synthetic data made at a known resolution, the search
+> recovers the abundances to 1–2 %, whereas the measured resolution
+> recovers them exactly. The search is still available with
+> `--search-resolution`, for data from a different instrument or
+> setting, but it should be used to *check* the measured value rather
+> than to find one.
 
 ### Isotopes
 
@@ -993,30 +1059,42 @@ The reason is that **chromium, nickel and iron have no resonances at all
 between 500 and 1000 eV**. Their first resonances are at 1151 eV (Fe),
 1290 eV (Ni) and 1626 eV (Cr), and by then the detector's energy
 resolution has degraded too far to resolve them. The nGEM flight path is
-22.17 m with 1 µs time bins, so the relative resolution is
+23.43 m with 1 µs time bins, and the total resolution was measured from a
+gold foil run at 0.850 % at 60 eV. The relative resolution is
 
 ````text
 dE/E = 2 * dt / t = 2 * dt * sqrt(E / (2 * m * L))
 ````
 
-which is 0.0012 at 1 eV but 0.028 at 500 eV and 0.050 at 1626 eV. The
-visibility of a resonance, the ratio of its width to the resolution, is
-therefore:
+for the time-of-flight binning alone, which is 0.0012 at 1 eV, 0.0264 at
+500 eV and 0.0476 at 1626 eV, with the moderator pulse, the detector and
+the analysis grid added in quadrature on top. The total is 0.0072 at
+1 eV, 0.0149 at 500 eV and 0.0246 at 1626 eV. The visibility of a
+resonance, the ratio of its
+width to the resolution, is therefore:
 
 | Element | Resonance | Γt/E | dE/E | Visibility |
 | --- | --- | --- | --- | --- |
-| Ag | 5.2 eV | 0.359 | 0.0012 | 300 |
-| Au | 4.5 eV | 0.323 | 0.0012 | 270 |
-| Mn | 340.8 eV | 3.068 | 0.023 | 133 |
-| Co | 132.0 eV | 3.033 | 0.013 | 233 |
-| Fe | 1151 eV | 0.013 | 0.042 | 0.31 |
-| Ni | 1290 eV | 0.009 | 0.044 | 0.20 |
-| Cr | 1626 eV | 0.004 | 0.050 | 0.08 |
+| Ag | 5.2 eV | 0.359 | 0.0084 | 43 |
+| Au | 4.5 eV | 0.323 | 0.0084 | 38 |
+| Mn | 340.8 eV | 3.068 | 0.0105 | 293 |
+| Co | 132.0 eV | 3.033 | 0.0092 | 328 |
+| Fe | 1151 eV | 0.013 | 0.0143 | 0.91 |
+| Ni | 1290 eV | 0.009 | 0.0148 | 0.61 |
+| Cr | 1626 eV | 0.004 | 0.0161 | 0.25 |
+
+The visibility of chromium, nickel and iron is still far too small to be
+useful, but the margin over the other elements has narrowed a great deal:
+the resolution is now dominated by the detector rather than by the
+time-of-flight binning, and the detector's contribution does not grow with
+the energy.
 
 The resolution gets *worse* as the energy rises, because the flight time
 grows as the square root of the energy while the time bins stay fixed. The
 chromium, nickel and iron resonances above 500 eV are 25 to 250 times too
-narrow to be seen.
+narrow to be seen. The growth is now much slower than it used to be
+assumed, because the detector's own resolution does not grow with the
+energy and now accounts for most of the total.
 
 The elements with usable resonances between 1 and 500 eV are Ag, Au, In,
 Zn, Cu, Nb, Co, W, Mo, Mn and Sr. The others need a different measurement
@@ -1082,15 +1160,22 @@ python -m data_manipulation.fit_endf \
 `--discover` fits every candidate element, and `--discover-isotopes` fits
 every candidate isotope instead. On the Havar standard the element route
 finds cobalt at 92 %, with tungsten, manganese and molybdenum as the
-smaller components, and finds nothing for chromium, nickel or iron, which
-is the correct answer: none of them has a resonance in the range.
+smaller components.
 
 > [!NOTE]
-> The full isotope route is also practical. Fitting all 191 candidate
-> isotopes at once takes about ten seconds, and all 366 nuclides with a
-> resonance in the range take about twenty. The templates of the
-> candidates are well separated from each other, so the fit is not
-> degenerate.
+> Chromium, nickel and iron are **present in the sample but are reported as
+> zero** by the free fit. Their resonances in this range are weak and broad,
+> so over the measured window their cross-section is almost flat (a relative
+> depth of 0.14, 0.19 and 0.04, against 1.2 for vanadium and 2.4 for
+> copper). A flat cross-section cannot be separated from the continuum, so
+> the fit is free to assign it any amount, and the fit is held to the
+> amount that matches the continuum best — which is zero. They are excluded
+> from the free fit for that reason.
+>
+> Supplying the composition (`--fixed-composition`) or the total amount
+> (`--fixed-amount`) keeps them in, and then they are recovered: on the
+> Havar standard the fitted areal densities are Cr 0.0053, Ni 0.0030 and
+> Fe 0.0047 against expected values of 0.0048, 0.0028 and 0.0043.
 
 > [!IMPORTANT]
 > An element that has no resonance in the measured range cannot be found,
@@ -1106,44 +1191,60 @@ A resonance in the measured range is only the *first* requirement. The
 resonance also has to survive the resolution of the instrument, and it
 must not be blended with the resonance of another element.
 
-The nGEM flight path is 22.17 m with 1 µs time bins, so the relative
-resolution is 0.00125 at 1 eV, 0.0189 at 230 eV and 0.0274 at 480 eV.
-A resonance much narrower than that is smeared away. The useful measure
-is the **modulation of the resonance above the local continuum, after the
-instrument has smeared it**:
+The nGEM flight path is 23.43 m with 1 µs time bins, and the total
+resolution was measured from a gold foil run at 0.850 % at 60 eV. The
+relative resolution is 0.0072 at 1 eV, 0.0114 at 230 eV and 0.0146 at
+480 eV. A resonance much narrower than that is smeared away. The useful
+measure is the **modulation of the resonance above the local continuum,
+after the instrument has smeared it**:
 
-| Element | Resonance | Peak σ | Modulation | Findable? |
-| --- | --- | --- | --- | --- |
-| Sn | 38.8 eV | 1915 b | 75 % | yes |
-| Ag | 5.2 eV | 16472 b | 73 % | yes |
-| Cu | 230.0 eV | 80.8 b | 67 % | yes, but see below |
-| Au | 4.9 eV | 36821 b | 63 % | yes |
-| Zn | 223.1 eV | 199 b | 49 % | yes |
-| Fe | 230.0 eV | 1.6 b | 33 % | marginally |
-| Co | 132.0 eV | 10537 b | 3 % | yes |
-| Pb | 480.0 eV | 10.9 b | 3 % | **no** |
-| Mn | 340.8 eV | 3254 b | 1 % | **no** |
+| Element | Resonance | Total σ | Modulation | Resolution | Findable? |
+| --- | --- | --- | --- | --- | --- |
+| Sn | 111.2 eV | 1915 b | 79 % | 1.01 eV | yes |
+| Ag | 133.9 eV | 2866 b | 77 % | 1.24 eV | yes |
+| Cu | 230.0 eV | 80.8 b | 73 % | 2.26 eV | yes, but see below |
+| Au | 60.3 eV | 10218 b | 63 % | 0.53 eV | yes |
+| Zn | 223.1 eV | 199 b | 50 % | 2.19 eV | yes |
+| Fe | 358.9 eV | 1.6 b | 46 % | 3.80 eV | marginally |
+| Pb | 480.0 eV | 10.9 b | 5 % | 5.39 eV | **no** |
+| Co | 132.0 eV | 10537 b | 3 % | 1.22 eV | yes |
+| Mn | 340.9 eV | 3254 b | 1 % | 3.57 eV | **no** |
+
+The resonance listed for each element is the one at which the modulation
+is largest after the instrument has smeared it, which is not always the
+strongest resonance of the element. Gold is the clearest case: its 4.9 eV
+resonance is by far the strongest, at 36821 b, but it is 2.8 % wide
+intrinsically and saturates, so it is useless. The 60.3 eV resonance is
+only 28 % of that height, but it is 0.31 % wide, and it is the one that
+carries the information.
 
 Lead is the clearest example of a resonance that is present but useless.
 Lead-204 has one resonance in the range, at 480 eV, but the cross-section
-there is 10.87 b against a continuum of 10.18 b, so the resonance only
-modulates the cross-section by 6.8 %. The feature is 0.40 eV wide and the
-resolution at 480 eV is 13.1 eV, so after smearing the modulation is
-**0.1 %**. A simulated sample of pure lead cannot be recovered at all.
+there is 10.87 b against a continuum of 10.19 b, so the resonance only
+modulates the cross-section by 6.7 %. The feature is 0.32 eV wide and the
+resolution at 480 eV is 5.39 eV, so the instrument smears it over seventeen
+times its own width. What is left is a 5 % modulation of the cross-section,
+which for a realistic amount of lead is a dip in the transmission of less
+than 0.3 %. A simulated sample of pure lead cannot be recovered at all,
+and the fit now excludes lead from the candidates outright.
 
 Copper is the interesting middle case. Its resonance at 230.04 eV is
 strongly visible, and the copper-bronze standard shows a clean dip at
 230.19 eV that is 12.8 % deep, which the fit identifies as 12.6 % copper.
-But in the brass standard the copper is *not* found, because zinc-67 has
-a resonance at 223.11 eV and the two are only 6.93 eV apart, against a
-resolution of 4.35 eV. They merge into a single feature that bottoms out
-at 226 eV, and the fit cannot separate them. Fitting the resonances and
-the continuum separately does recover copper in brass, with a resonance
-areal density of 0.0157 against 0.0049 for zinc.
+In the brass standard the copper is found too, but only just: zinc-67 has
+a resonance at 223.11 eV and the two are 6.93 eV apart, against a
+resolution of 2.24 eV at 226 eV. They are resolved, but only just, and the
+measured profile shows two separate dips, one at 222 eV and one at 230 eV.
+The fit gives copper 54 % and zinc 46 % of the two, against the nominal
+63.7 % and 36.3 %. Fitting the resonances and the continuum separately
+recovers copper in brass with a resonance areal density of 0.0149 against
+0.0056 for zinc.
 
 > [!WARNING]
 > The separated fit reports a large lead abundance in every sample. That
 > is an artefact: the "resonance part" of the lead cross-section is
 > essentially flat, so a large coefficient on it produces almost no
 > optical thickness and is left unconstrained. The plain fit does not
-> have this problem.
+> have this problem, and with the corrected resolution model lead is
+> excluded from the candidates altogether, because its only resonance in
+> the range is smeared away.

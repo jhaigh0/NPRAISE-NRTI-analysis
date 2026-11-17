@@ -158,26 +158,139 @@ almost none — see §5. Both are dropped and reported in `result.excluded`.
 
 ### Step 5 — Broaden the templates, then sample back
 
-Two broadening models are tried:
+The resolution of the instrument has been **measured**, from the gold
+foil standard, so it does not have to be guessed. The model is
 
-- **Constant width** in log energy: `DEFAULT_BROADENINGS = (0, 0.002, 0.005,
-  0.01, 0.02, 0.03)`.
-- **Energy-dependent width** from the flight-path resolution:
-  `DEFAULT_RESOLUTION_FACTORS = (0, 1, 2)`.
+````text
+σ_total(E) = √( σ_detector² + σ_tof(E)² + σ_pulse(E)² + σ_rebin² )
+````
 
-The second is the physically correct one. The time of flight is `t = L/v`, so
-the relative resolution is `ΔE/E = 2Δt/t`, which grows as the square root of
-the energy: 0.00125 at 1 eV, 0.0189 at 230 eV, 0.0274 at 480 eV. A constant
-broadening cannot reproduce that, and using one widens the sharp low-energy
-resonances too much, which biases the fitted amount of material.
+| Term | Source | Size |
+| --- | --- | --- |
+| `σ_tof(E)` | the 1 µs time-of-flight bins | 0.265 % at 60 eV, growing as √E |
+| `σ_pulse(E)` | the ~400 ns initial neutron pulse | 0.367 % at 60 eV, growing as √E |
+| `σ_rebin` | the 0.5 % analysis grid | 0.144 %, constant |
+| `σ_detector` | the detector itself | **0.705 %**, measured, constant |
+
+giving a total relative resolution of **0.850 % at 60 eV**, which is the
+quantity measured directly as a single Gaussian.
+
+The flight path is the distance from the moderator to the detector, which is
+**23.43 m** — the 22.8 m the conversion moves the source to, plus the 0.63 m
+of the sample-to-detector distance the data were converted at. The paper
+that describes this instrument measures the same path as 23.44 m, from the
+positions of the main resonances of gold and tantalum foils; the difference
+is 0.04 %, which is far below the width of the analysis grid.
+
+Three details matter and two of them were wrong before:
+
+- **A time-of-flight bin is a box, not a Gaussian.** The relative width of the
+  bin is `2Δt/t`, but the Gaussian of the same standard deviation is
+  narrower by `√12`. Treating the bin as a Gaussian therefore made the
+  resolution 3.46 times too wide.
+- **The analysis grid is a broadening term of its own.** The data are binned
+  onto a grid whose bins are 0.5 % wide in log energy, and binning averages
+  the spectrum over that width.
+- **The neutrons arrive with a spread of times.** The neutrons leave the
+  spallation target moderated in a small water moderator, and they reach the
+  detector spread over about 400 ns. That is a time uncertainty like the
+  time-of-flight binning, so it gives a resolution that grows as √E and it
+  is added in quadrature with the binning.
+
+The measurement was made by `calibrate_resolution.py`, from the `Gold_Id`
+run and the empty-beam run before it. The probe is the 60.2914 eV
+resonance of gold-197, because it is both strong and sharp; the 4.900 eV
+resonance, which is far stronger, is useless, because it is 2.8 % wide
+intrinsically and saturates.
+
+There is only **one** usable probe in this data, and that is a property
+of the sample rather than of the method: the 4.900 eV resonance
+saturates, the 58.0780 eV one overlaps the 60.2914 eV one, and the
+451.1114 eV one has only seventeen counts per pixel and is lost in the
+noise. One probe measures the **total** width at that energy, but it
+cannot separate a constant term from a different coefficient of √E.
+The split is therefore taken from the geometry of the instrument: the
+width of the time-of-flight bin is known from the acquisition and is
+held fixed, and the detector takes what is left.
+
+The detector's resolution does not depend on the energy, so the one number
+describes the whole range. **Only one broadening option is tried**, which
+is why the fit is quick.
+
+> [!NOTE]
+> The paper that describes this instrument quotes the resolution of the
+> *beamline* as `ΔE/E = 4·10⁻⁴·√E`, from 4·10⁻⁴ at 1 eV to 4·10⁻² at
+> 10 keV. That estimate, taken from Schillebeeckx *et al.* (JRC, 2014),
+> corresponds to a time uncertainty of about 340 ns — very close to the
+> 400 ns moderator pulse on its own. It does **not** include the
+> detector's own resolution or the analysis grid, so it is not directly
+> comparable with the total measured here: it is smaller at low energy,
+> where the constant terms dominate, and comparable at high energy, where
+> the √E terms dominate.
+
+> [!IMPORTANT]
+> A search over the resolution is available (`--search-resolution`), but it
+> is **not a measurement of the resolution**. The three standards prefer
+> resolutions that differ by a factor of 2.3, which no fixed instrument can
+> have, because the search absorbs whatever the model does not explain
+> into the width. The measured value is the one to use.
 
 Broadening happens on the fine grid; the result is then interpolated back
 onto the measurement grid.
 
+### Step 5b — The cache of the broadened templates
+
+The broadened templates depend on only a few things: the templates
+themselves, the measurement grid, the refinement of the fine grid, the
+broadening option and the geometry of the instrument. None of those
+change within a fit, so the result can be kept and reused
+(`data_manipulation/broadening_cache.py`).
+
+**What is cached is the sampled design matrix, not the fine grid.** The
+fine grid holds 74 760 points for each template, which is 35.9 MB for
+sixty candidates. The sampled matrix holds one value per measurement bin
+per template, which is 1246 × 60 = 0.6 MB, and all fourteen broadening
+options together come to 7.7 MB. The fine grid is only needed in the
+intermediate step, so caching the sampled matrix keeps the cache small.
+
+The key is a digest of all of those inputs, so a different measurement, a
+different broadening or a different geometry gives a different entry and
+never reuses the wrong templates. The files are written uncompressed:
+compressing them cost 6.7 s on a sixty-element fit and saved only 7 MB.
+
+The cache is on by default. It is turned off with `--no-cache`, and its
+location is set with `--cache-dir`.
+
+The gain is modest, because the FFT broadening is already fast: on the
+Havar standard with sixty candidates, broadening the templates takes
+0.5 s of a 20 s fit. The cache is worth having because a second run of
+the same fit skips that work entirely, and because a fit over many
+regions on one grid reuses the same templates for every region.
+
+The smoothing is done with a **Fourier transform** rather than with the
+direct convolution of SciPy (`_gaussian_smooth`). The kernel is four times
+the width in bins, and on the fine grid the widths reach 330 bins, so the
+direct convolution is O(74760 × 2641) and dominates the cost of the whole
+fit. The transform does the same convolution in O(N log N). The result is
+the same to 1.5e-14 — the edge of the array is replicated, which is what
+SciPy's `"nearest"` mode does.
+
+The blocks of the energy-dependent broadening are found with an array
+operation rather than a loop over the points (`_resolution_blocks`). The
+fine grid has tens of thousands of points, and the loop over them was
+another 19 s of the fit.
+
+Together these took the 60-element fit of the Havar sample from **69 s to
+15 s**, with a bit-identical answer.
+
 ### Step 6 — Fit
 
-For each (broadening, resolution) combination, and for each start point, a
-non-negative least squares fit is run. The best result over all of them wins.
+For each start point, a non-negative least squares fit is run, and the best
+result wins.
+
+There is normally only **one** broadening option, because the resolution
+has been measured. A search over several of them is available, but it is
+much slower and it does not measure the resolution — see §5.
 
 ---
 
@@ -351,6 +464,7 @@ different ways to express a composition and they are not the same thing.
 | `atomic_fractions` | shares by number of atoms |
 | `residual`, `rms_residual` | measured minus modelled transmission |
 | `broadening`, `resolution_factor` | the resolution that fitted best |
+| `detector_broadening` | the fitted width of the detector's own resolution |
 | `amplitude` | the fitted overall scale factor |
 | `floor`, `saturated` | the saturation level, and whether it was hit |
 | `excluded` | elements left out because the spectrum cannot see them |
@@ -393,6 +507,9 @@ The name after `=` is the region name, used to look the metadata up.
 | `--continuum-width` | the width that separates them |
 | `--refinement` | how much finer than the measurement grid to evaluate |
 | `--no-normalise` | do not normalise the data, and do not fit an amplitude |
+| `--no-cache` | do not cache the broadened templates |
+| `--cache-dir` | where to cache them |
+| `--search-resolution` | fit the resolution instead of using the measured value |
 | `--output` | write a CSV instead of printing to stdout |
 
 The CSV has one row per region, with `fraction_<symbol>`,
@@ -432,10 +549,30 @@ any change to the model.
   densities or the fractions, so a user cannot distinguish a 3 % detection
   from noise. A detection significance threshold is needed, and would also
   suppress the spurious Pb detections.
-- **The 60-candidate discovery fit is slow** (> 2600 s CPU for Havar, of which
-  ~500 s is building the templates). This is a known open problem.
+- **The 60-candidate discovery fit is still slow.** It is now about 15 s for
+  the fit itself, but building the templates for 60 elements takes several
+  minutes the first time, and the templates are cached afterwards. The
+  remaining costs are the SVD in the trust-region solver (about 7 s) and
+  the FFTs in the broadening (about 6 s).
 - **The energy range bounds what can be found.** An element with no resonance
   in range leaves no trace, so it cannot be found and need not be fitted for.
   Having a resonance is necessary but *not* sufficient: it must also survive
   the instrument's resolution and not be blended with a neighbour's
   resonance.
+- **The resolution is measured, not modelled from first principles.** The
+  total relative resolution of 0.850 % at 60 eV was calibrated from a gold
+  foil run (`calibrate_resolution.py`), which splits it into 0.265 % from
+  the time-of-flight binning, 0.367 % from the moderator pulse, 0.144 %
+  from the analysis grid and 0.705 %
+  from the detector. The detector term is assumed constant with energy,
+  because there was no data to measure it at more than one energy. The
+  calibration used the 60.2914 eV gold resonance: the strong 4.8997 eV
+  resonance is 2.78 % wide intrinsically and saturates, so it cannot
+  resolve the instrument.
+- **Fitting the resolution instead of measuring it does not work.** A
+  search over the width finds a different answer for every sample: the
+  three standards prefer resolutions that differ by a factor of 2.3, which
+  no fixed instrument can have. The search absorbs whatever the model does
+  not explain into the width. On synthetic data made at a known
+  resolution, the search recovers the abundances to 1–2 % but a fixed
+  measured resolution recovers them exactly.

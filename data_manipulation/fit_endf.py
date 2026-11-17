@@ -34,14 +34,15 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import least_squares
+from scipy.signal import fftconvolve
 
 from endf_database_util.templates import (
     TemplateSet,
@@ -49,10 +50,18 @@ from endf_database_util.templates import (
     build_fine_templates,
 )
 
+from .broadening_cache import (
+    BroadeningKey,
+    cache_path_for,
+    load_cached_matrix,
+    store_cached_matrix,
+)
 from .sample_metadata import SampleMetadata
 
 __all__ = [
     "DEFAULT_BROADENINGS",
+    "DEFAULT_DETECTOR_WIDTH",
+    "DEFAULT_DETECTOR_WIDTHS",
     "DEFAULT_REFINEMENT",
     "DEFAULT_RESOLUTION_FACTORS",
     "ENDFfitResult",
@@ -62,15 +71,23 @@ __all__ = [
 ]
 
 
-# The relative energy resolutions that are tried when fitting. The detector
-# resolution is not known exactly, so the best one is found by the fit.
-# The values are the fractional widths in energy, which is the same as the
-# fractional widths in log energy for the narrow resonances of interest.
+# The relative energy resolutions that are tried when fitting.
+#
+# The resolution of the instrument has been MEASURED, from the gold
+# foil standard (see `calibrate_resolution.py`), so it does not have to
+# be guessed. What is left over after the known terms - the
+# time-of-flight binning and the analysis grid - is the detector's own
+# resolution, and that is the single number that is fitted.
+#
+# The values here are only used when the caller asks for a search. The
+# default is the measured value, given below.
 DEFAULT_BROADENINGS = (0.0, 0.002, 0.005, 0.01, 0.02, 0.03)
 
-# The factors by which the *calculated* flight-path resolution of the
-# instrument are multiplied when the resolution is derived from the
-# geometry rather than fitted as a constant.
+# The factors by which the *known* resolution of the instrument is
+# multiplied when the resolution is derived from the geometry rather
+# than fitted as a constant. The known part is the broadening of the
+# time-of-flight binning and of the analysis grid; the detector's own
+# resolution is fitted separately and added in quadrature.
 #
 # The time-of-flight binning gives a resolution that depends on the
 # energy: the flight time falls as the square root of the energy, so the
@@ -79,12 +96,68 @@ DEFAULT_BROADENINGS = (0.0, 0.002, 0.005, 0.01, 0.02, 0.03)
 # A constant broadening cannot reproduce that, and using one biases the
 # fitted amount of material, because the sharp resonances at low energy
 # are widened too much.
-DEFAULT_RESOLUTION_FACTORS = (0.0, 1.0, 2.0)
+#
+# The default is 1.0, which is the measured value. The search is only
+# there for data from a different instrument or a different setting.
+DEFAULT_RESOLUTION_FACTORS = (1.0,)
+
+# The detector's own energy resolution, as a relative Gaussian width.
+#
+# This was measured from the gold foil standard, using the 60.2914 eV
+# resonance of gold-197, which is sharp enough for the resolution of the
+# instrument to dominate its measured width. The calibration measures
+# the TOTAL relative width of 0.850 % at 60 eV. The known terms are
+# subtracted from it in quadrature: 0.265 % from the time-of-flight
+# binning, 0.367 % from the moderator pulse and 0.144 % from the
+# analysis grid, which leaves 0.705 % for the detector.
+#
+# The detector's resolution does not depend on the energy, so one number
+# describes the whole range. The default is the measured value. The
+# values tried when a search is asked for bracket it.
+DEFAULT_DETECTOR_WIDTH = 0.00705
+DEFAULT_DETECTOR_WIDTHS = (
+    0.004,
+    0.006,
+    0.00705,
+    0.010,
+    0.012,
+)
+
+# The distance from the moderator to the sample, in metres, and the
+# sample-detector distance, in metres. The flight path of the
+# instrument is the sum of the two.
+DEFAULT_MODERATOR_DISTANCE = 22.8
+DEFAULT_L2 = 0.63
 
 # The flight path of the instrument, in metres, and the width of a time of
 # flight bin, in seconds. These give the resolution of the measurement.
-DEFAULT_FLIGHT_PATH = 22.17
+#
+# The flight path is the distance from the moderator to the detector
+# bank. The pipeline converts the time of flight to energy by moving the
+# moderator to 22.8 m and the detector bank to the sample-detector
+# distance, so the path that the conversion uses is 23.43 m, and that is
+# the path the resolution has to be worked out from.
+DEFAULT_FLIGHT_PATH = DEFAULT_MODERATOR_DISTANCE + DEFAULT_L2
 DEFAULT_TIME_BIN = 1.0e-6
+
+# The width of the initial neutron pulse, in seconds.
+#
+# The neutrons that leave the spallation target are moderated in a small
+# water moderator, and the spread of their arrival times at the detector
+# is about 400 ns. This is a time uncertainty like the time-of-flight
+# binning, so it gives a relative energy resolution that grows as the
+# square root of the energy, and it is added in quadrature with the
+# binning.
+#
+# The value is the one quoted for the INES beamline of the ISIS Neutron
+# and Muon Source in Marcucci et al., Scientific Reports 15, 19344
+# (2025), which is the instrument this data was measured on.
+DEFAULT_MODERATOR_PULSE = 400.0e-9
+
+# The width of the analysis grid, in log energy. The pipeline rebins the
+# data onto a grid of bins that are 0.5 % wide, which averages the
+# spectrum over that width and so broadens every feature in it.
+DEFAULT_REBIN_WIDTH = 0.005
 
 # How many times finer than the measurement grid the cross-sections are
 # evaluated on. The measurement grid has a step of about 0.5 %, which is
@@ -204,6 +277,13 @@ class ENDFfitResult:
     optical_thickness_fractions: np.ndarray | None = None
     total_areal_density: float | None = None
     resolution_factor: float = 0.0
+    detector_broadening: float = 0.0
+    """The relative Gaussian width of the detector, when it was fitted.
+
+    The resolution of the instrument is the sum of this, the width of
+    the time-of-flight binning and the width of the analysis grid, added
+    in quadrature. It is zero when a constant width was used instead.
+    """
     amplitude: float = 1.0
     """The overall factor by which the model is scaled to match the data.
 
@@ -304,6 +384,47 @@ def _estimate_floor(profile: np.ndarray, normalise: bool = True) -> float:
     return minimum
 
 
+def _gaussian_smooth(values: np.ndarray, width_bins: float) -> np.ndarray:
+    """Smooth the values with a Gaussian of the given width in bins.
+
+    This is the same as :func:`scipy.ndimage.gaussian_filter1d` with
+    ``mode="nearest"``, to within a rounding error of 1e-14, but it is
+    much faster when the kernel is wide.
+
+    The direct convolution that SciPy uses costs a number of operations
+    proportional to the length of the array times the number of taps in
+    the kernel, and the kernel is four times the width in bins. On the
+    fine grid the widths reach 330 bins, and the direct convolution is
+    then the dominant cost of the whole fit. The Fourier transform does
+    the same convolution in a time proportional to the length of the
+    array times the logarithm of it, which is far cheaper for a wide
+    kernel.
+
+    The edge of the array is replicated, which is what the ``"nearest"``
+    mode of SciPy does, so that the result is the same.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        The values to smooth.
+    width_bins : float
+        The standard deviation of the Gaussian, in array elements.
+
+    Returns:
+        The smoothed values.
+    """
+    if width_bins <= 0.0:
+        return values
+    radius = int(4.0 * width_bins + 0.5)
+    if radius == 0:
+        # The kernel is a single point, so the values are unchanged.
+        return values
+    kernel = np.exp(-0.5 * (np.arange(-radius, radius + 1) / width_bins) ** 2)
+    kernel /= kernel.sum()
+    padded = np.pad(values, (radius, radius), mode="edge")
+    return fftconvolve(padded, kernel, mode="valid")
+
+
 def _broaden(
     cross_section: np.ndarray, relative_width: float, log_step: float
 ) -> np.ndarray:
@@ -317,13 +438,14 @@ def _broaden(
     if relative_width <= 0:
         return cross_section
     width_bins = relative_width / log_step
-    return gaussian_filter1d(cross_section, width_bins, mode="nearest")
+    return _gaussian_smooth(cross_section, width_bins)
 
 
 def _flight_resolution(
     energies: np.ndarray,
     flight_path: float = DEFAULT_FLIGHT_PATH,
     time_bin: float = DEFAULT_TIME_BIN,
+    moderator_pulse: float = 0.0,
 ) -> np.ndarray:
     """The relative energy resolution of the time-of-flight binning.
 
@@ -331,6 +453,12 @@ def _flight_resolution(
     :math:`t = L/v`, and the width of a time bin gives a relative energy
     resolution of :math:`\\Delta E/E = 2\\Delta t/t`. The resolution
     therefore grows as the square root of the energy.
+
+    The width of the initial neutron pulse is added to the width of the
+    bin, because the two are independent time uncertainties and so add
+    in quadrature. The pulse is the spread of the arrival times of the
+    neutrons that leave the moderator, and it is not a bin of the
+    histogram, so it is not divided by the square root of twelve.
 
     Parameters
     ----------
@@ -340,15 +468,158 @@ def _flight_resolution(
         The distance from the moderator to the detector, in metres.
     time_bin : float
         The width of a time-of-flight bin, in seconds.
+    moderator_pulse : float
+        The width of the initial neutron pulse, in seconds.
 
     Returns:
-        The relative resolution at each energy.
+        The equivalent Gaussian width at each energy, relative.
     """
     energies = np.asarray(energies, dtype=float)
     # The speed of a neutron at the given energy, in metres per second.
     speed = np.sqrt(2.0 * energies * 1.602176634e-19 / 1.67492749804e-27)
     flight_time = flight_path / speed
-    return 2.0 * time_bin / flight_time
+    # A time-of-flight bin is a uniform interval and not a Gaussian, so
+    # the width it gives in energy is the full width of that interval.
+    # The Gaussian of the same standard deviation is narrower by the
+    # square root of twelve.
+    binning = 2.0 * time_bin / flight_time / np.sqrt(12.0)
+    if moderator_pulse <= 0.0:
+        return binning
+    # The width of the initial neutron pulse is already a spread of
+    # arrival times, so it is used as it is and is not divided by the
+    # square root of twelve.
+    pulse = 2.0 * moderator_pulse / flight_time
+    return np.sqrt(binning**2 + pulse**2)
+
+
+def _rebin_resolution(rebin_width: float = DEFAULT_REBIN_WIDTH) -> float:
+    """The equivalent Gaussian width of the analysis grid.
+
+    The data are binned onto a grid whose bins are a fixed fraction wide
+    in log energy. Binning averages the spectrum over that width, which
+    broadens every feature by it. The grid is uniform, so the Gaussian
+    of the same standard deviation is narrower by the square root of
+    twelve.
+
+    Parameters
+    ----------
+    rebin_width: The width of the analysis grid, relative.
+
+    Returns:
+        The equivalent Gaussian width, relative.
+    """
+    return rebin_width / np.sqrt(12.0)
+
+
+def _resolution_sigma(
+    energies: np.ndarray,
+    detector_sigma: float = 0.0,
+    factor: float = 1.0,
+    flight_path: float = DEFAULT_FLIGHT_PATH,
+    time_bin: float = DEFAULT_TIME_BIN,
+    rebin_width: float = DEFAULT_REBIN_WIDTH,
+    moderator_pulse: float = DEFAULT_MODERATOR_PULSE,
+) -> np.ndarray:
+    """The total relative Gaussian width of the resolution.
+
+    The resolution is the sum of four contributions, which are added in
+    quadrature because they are independent:
+
+    * the width of the time-of-flight binning, which grows with the
+      square root of the energy,
+    * the width of the initial neutron pulse, which also grows with the
+      square root of the energy,
+    * the width of the analysis grid, which is a constant,
+    * the resolution of the detector, which is fitted and is a constant.
+
+    Parameters
+    ----------
+    energies: The energies in eV.
+    detector_sigma: The relative Gaussian width of the detector.
+    factor: The factor by which the known resolution is multiplied.
+    flight_path: The flight path of the instrument, in metres.
+    time_bin: The width of a time-of-flight bin, in seconds.
+    rebin_width: The width of the analysis grid, relative.
+    moderator_pulse: The width of the initial neutron pulse, in seconds.
+
+    Returns:
+        The relative Gaussian width at each energy.
+    """
+    known = _rebin_resolution(rebin_width)
+    if factor > 0.0:
+        tof = _flight_resolution(energies, flight_path, time_bin, moderator_pulse)
+        known = np.sqrt(known**2 + (factor * tof) ** 2)
+    return np.sqrt(detector_sigma**2 + known**2)
+
+
+def _resolution_blocks(widths: np.ndarray) -> np.ndarray:
+    """Find where the resolution width changes enough to need a new block.
+
+    The width of the smoothing follows the resolution of the instrument,
+    which grows smoothly with the energy. The energies are therefore
+    grouped into blocks of nearly the same width, and each block is
+    smoothed with a single width.
+
+    The blocks are found by scanning forward for the first point whose
+    width has moved away from the width at the start of the block. The
+    scan of the block is done with an array operation rather than a loop
+    over the points, because the fine grid has tens of thousands of
+    points and the loop over them dominates the cost of the broadening.
+
+    Parameters
+    ----------
+    widths : numpy.ndarray
+        The relative resolution at each energy.
+
+    Returns:
+        The indices at which a block starts.
+    """
+    count = widths.size
+    starts = [0]
+    index = 0
+    while index < count:
+        reference = widths[index]
+        tolerance = 0.15 * max(reference, 1.0e-9)
+        moved = np.flatnonzero(np.abs(widths[index + 1 :] - reference) >= tolerance)
+        if moved.size == 0:
+            break
+        index = index + 1 + int(moved[0])
+        starts.append(index)
+    return np.asarray(starts, dtype=int)
+
+
+def _broaden_with_sigmas(
+    cross_section: np.ndarray,
+    sigma_relative: np.ndarray,
+    log_step: float,
+) -> np.ndarray:
+    """Smooth a cross-section with a Gaussian whose width varies.
+
+    The width is given at every point of the grid. It is smooth, so the
+    energies are grouped into blocks of nearly the same width and each
+    block is smoothed with a single width.
+
+    Parameters
+    ----------
+    cross_section : numpy.ndarray
+        The cross-section on the fine grid.
+    sigma_relative : numpy.ndarray
+        The relative Gaussian width at each point of the grid.
+    log_step : float
+        The step of the log energy axis of the grid.
+
+    Returns:
+        The broadened cross-section.
+    """
+    if np.all(sigma_relative <= 0.0):
+        return cross_section
+    widths = sigma_relative / log_step
+    broadened = np.empty_like(cross_section)
+    starts = _resolution_blocks(widths)
+    ends = np.append(starts[1:], len(cross_section))
+    for start, end in zip(starts, ends):
+        broadened[start:end] = _gaussian_smooth(cross_section[start:end], widths[start])
+    return broadened
 
 
 def _broaden_energy_dependent(
@@ -356,6 +627,11 @@ def _broaden_energy_dependent(
     energies: np.ndarray,
     factor: float,
     log_step: float,
+    detector_sigma: float = 0.0,
+    flight_path: float = DEFAULT_FLIGHT_PATH,
+    time_bin: float = DEFAULT_TIME_BIN,
+    rebin_width: float = DEFAULT_REBIN_WIDTH,
+    moderator_pulse: float = DEFAULT_MODERATOR_PULSE,
 ) -> np.ndarray:
     """Broaden a cross-section with the energy-dependent resolution.
 
@@ -371,38 +647,35 @@ def _broaden_energy_dependent(
     energies : numpy.ndarray
         The energies of the cross-section, in eV.
     factor : float
-        The factor by which the calculated resolution is multiplied.
+        The factor by which the known resolution is multiplied.
     log_step : float
         The step of the log energy axis of the cross-section.
+    detector_sigma : float
+        The relative Gaussian width of the detector.
+    flight_path : float
+        The flight path of the instrument, in metres.
+    time_bin : float
+        The width of a time-of-flight bin, in seconds.
+    rebin_width : float
+        The width of the analysis grid, relative.
+    moderator_pulse : float
+        The width of the initial neutron pulse, in seconds.
 
     Returns:
         The broadened cross-section.
     """
-    if factor <= 0:
+    if factor <= 0 and detector_sigma <= 0:
         return cross_section
-    widths = _flight_resolution(energies) * factor
-    broadened = np.empty_like(cross_section)
-    index = 0
-    count = len(energies)
-    while index < count:
-        width = widths[index]
-        # Group the neighbouring energies whose width is nearly the same,
-        # so that each block can be smoothed with a single width.
-        end = index
-        while end + 1 < count and abs(widths[end + 1] - width) < 0.15 * max(
-            width, 1.0e-9
-        ):
-            end += 1
-        block = cross_section[index : end + 1]
-        width_bins = width / log_step
-        if width_bins > 0.5:
-            broadened[index : end + 1] = gaussian_filter1d(
-                block, width_bins, mode="nearest"
-            )
-        else:
-            broadened[index : end + 1] = block
-        index = end + 1
-    return broadened
+    sigma = _resolution_sigma(
+        energies,
+        detector_sigma=detector_sigma,
+        factor=factor,
+        flight_path=flight_path,
+        time_bin=time_bin,
+        rebin_width=rebin_width,
+        moderator_pulse=moderator_pulse,
+    )
+    return _broaden_with_sigmas(cross_section, sigma, log_step)
 
 
 def _atomic_mass(symbol: str) -> float:
@@ -857,8 +1130,98 @@ def _split_continuum(
     """
     if width <= 0:
         return cross_section, np.zeros_like(cross_section)
-    smoothed = gaussian_filter1d(cross_section, width / log_step, mode="nearest")
+    smoothed = _gaussian_smooth(cross_section, width / log_step)
     return cross_section - smoothed, smoothed
+
+
+def _template_digest(source: list[np.ndarray]) -> str:
+    """Return a digest of the templates that are being broadened.
+
+    The digest identifies the set of templates, so that the cache of the
+    broadened templates is not confused between two different sets of
+    candidates, or between the scaled and the unscaled cross-sections.
+
+    Parameters
+    ----------
+    source : list of numpy.ndarray
+        The cross-sections that are being broadened.
+
+    Returns:
+        The digest, as a hexadecimal string.
+    """
+    digest = hashlib.sha256()
+    for cross_section in source:
+        digest.update(np.asarray(cross_section, dtype=float).tobytes())
+        digest.update(b"\x00")
+    return digest.hexdigest()[:16]
+
+
+def _broadened_matrix(
+    source: list[np.ndarray],
+    fine_energies: np.ndarray,
+    measurement_energies: np.ndarray,
+    fine_log_step: float,
+    sigma_relative: np.ndarray,
+    fine: bool,
+    key: BroadeningKey | None,
+    cache_dir: str | Path | None,
+) -> np.ndarray:
+    """Broaden the templates and sample them onto the measurement grid.
+
+    The result is read from the cache when it is there, and written to
+    it otherwise.
+
+    Parameters
+    ----------
+    source : list of numpy.ndarray
+        The cross-sections to broaden, which are the templates
+        themselves or their raw, unscaled versions.
+    fine_energies : numpy.ndarray
+        The energies of the fine grid, in eV.
+    measurement_energies : numpy.ndarray
+        The energies of the measurement grid, in eV.
+    fine_log_step : float
+        The step of the log energy axis of the fine grid.
+    sigma_relative : numpy.ndarray
+        The relative Gaussian width at each point of the fine grid.
+    fine : bool
+        Whether the templates are on a finer grid than the measurement.
+    key : BroadeningKey, optional
+        The key of the cache entry. When it is ``None`` the result is
+        not cached.
+    cache_dir : str or pathlib.Path, optional
+        Where the cache is written.
+
+    Returns:
+        The broadened templates, one column per template.
+    """
+    path = None
+    if key is not None:
+        path = cache_path_for(key.digest(_template_digest(source)), cache_dir)
+        cached = load_cached_matrix(path)
+        if cached is not None and cached.shape == (
+            len(measurement_energies),
+            len(source),
+        ):
+            return cached
+
+    broadened = np.column_stack(
+        [_broaden_with_sigmas(sigma, sigma_relative, fine_log_step) for sigma in source]
+    )
+    if fine:
+        # Sample the broadened templates onto the measurement grid.
+        sampled = np.column_stack(
+            [
+                np.interp(measurement_energies, fine_energies, column)
+                for column in broadened.T
+            ]
+        )
+    else:
+        sampled = broadened
+
+    if path is not None:
+        store_cached_matrix(path, sampled)
+    return sampled
 
 
 def fit_region(
@@ -867,7 +1230,7 @@ def fit_region(
     *,
     energies: np.ndarray | None = None,
     templates: TemplateSet | None = None,
-    broadenings: Sequence[float] = DEFAULT_BROADENINGS,
+    broadenings: Sequence[float] = (),
     floor: float | None = None,
     refinement: int = DEFAULT_REFINEMENT,
     separate_continuum: bool = False,
@@ -876,9 +1239,16 @@ def fit_region(
     unsaturated_only: bool = False,
     fixed_amount: SampleMetadata | None = None,
     resolution_factors: Sequence[float] = DEFAULT_RESOLUTION_FACTORS,
+    detector_widths: Sequence[float] = (DEFAULT_DETECTOR_WIDTH,),
+    flight_path: float = DEFAULT_FLIGHT_PATH,
+    time_bin: float = DEFAULT_TIME_BIN,
+    rebin_width: float = DEFAULT_REBIN_WIDTH,
+    moderator_pulse: float = DEFAULT_MODERATOR_PULSE,
     normalise: bool = True,
     amplitude_bounds: tuple[float, float] | None = None,
     drop_unconstrained: bool = True,
+    use_cache: bool = True,
+    cache_dir: str | Path | None = None,
 ) -> ENDFfitResult:
     """Fit a measured profile against the ENDF cross-sections of elements.
 
@@ -895,7 +1265,11 @@ def fit_region(
         Pre-built templates. They are built from the database when not
         given, which is slow but cached.
     broadenings : sequence of float
-        The relative energy resolutions to try.
+        The constant relative widths to try, in addition to the
+        resolution of the instrument. Empty by default, because the
+        resolution has been measured from the gold standard and does
+        not need to be guessed. Give it the values of
+        ``DEFAULT_BROADENINGS`` to search over them as well.
     floor : float, optional
         The transmission floor of the measurement, which is the level at
         which the deepest dip saturates. When it is not given it is
@@ -950,11 +1324,27 @@ def fit_region(
         it fixes the scale; the elements being fitted do not have to be
         the ones in the metadata.
     resolution_factors: sequence of float
-        The factors by which the calculated flight-path resolution of the
-        instrument are multiplied, and which are tried alongside the
-        constant broadenings. The time-of-flight binning gives a
-        resolution that grows as the square root of the energy, and a
-        constant broadening cannot reproduce that.
+        The factors by which the known resolution of the instrument is
+        multiplied, and which are tried alongside the constant
+        broadenings. The known resolution is the width of the
+        time-of-flight binning and the width of the analysis grid. The
+        time-of-flight binning gives a resolution that grows as the
+        square root of the energy, and a constant broadening cannot
+        reproduce that.
+    detector_widths: sequence of float
+        The relative Gaussian widths of the detector that are tried with
+        the known resolution. The detector's own resolution is not known
+        from the geometry of the instrument, so it is fitted, and it is
+        added in quadrature to the known resolution.
+    flight_path: float
+        The flight path of the instrument, in metres. This is the
+        distance from the moderator to the detector bank, and it is what
+        the resolution of the time-of-flight binning is worked out from.
+    time_bin: float
+        The width of a time-of-flight bin, in seconds.
+    rebin_width: float
+        The width of the analysis grid, relative. The data are binned
+        onto a grid of this width, which broadens every feature in them.
     normalise: bool
         Whether to fit an overall amplitude in front of the modelled
         transmission, so that the model and the data are on the same
@@ -1010,6 +1400,17 @@ def fit_region(
         field of the result. Set this to ``False`` to fit them anyway,
         which is only useful when the composition is known from some
         other source.
+    use_cache: bool
+        Whether to keep the broadened templates on disk and reuse them.
+        Broadening the templates is one of the expensive parts of a fit,
+        and the result depends only on the templates, the measurement
+        grid, the refinement and the broadening option, so it can be
+        kept. The cached artefact is the sampled design matrix, which is
+        one value per measurement bin per template, rather than the fine
+        grid, which is sixty times larger.
+    cache_dir: str or pathlib.Path, optional
+        Where the broadened templates are cached. Defaults to a
+        ``.cache/broadened`` directory next to the package.
 
     Returns:
         The result of the fit.
@@ -1185,14 +1586,19 @@ def fit_region(
     # The second is the physically correct one, because the time of
     # flight binning gives a resolution that grows as the square root of
     # the energy.
-    broadening_options: list[tuple[float, float]] = [
-        (width, 0.0) for width in broadenings
+    # Each option is one resolution model that is tried. The first kind
+    # is a constant width, and the second kind adds the known
+    # energy-dependent resolution of the instrument to a fitted width for
+    # the detector.
+    broadening_options: list[tuple[float, float, float]] = [
+        (width, 0.0, 0.0) for width in broadenings
     ]
     for factor in resolution_factors:
         if factor > 0:
-            broadening_options.append((0.0, factor))
+            for detector_width in detector_widths:
+                broadening_options.append((0.0, detector_width, factor))
 
-    for relative_width, resolution_factor in broadening_options:
+    for relative_width, detector_width, resolution_factor in broadening_options:
         if (
             separate_continuum
             or fixed_composition is not None
@@ -1213,26 +1619,49 @@ def fit_region(
             source = raw_cross_sections
         else:
             source = cross_sections
-        broadened = np.column_stack(
-            [
-                _broaden_energy_dependent(
-                    sigma, fine_energies, resolution_factor, fine_log_step
-                )
-                if resolution_factor > 0
-                else _broaden(sigma, relative_width, fine_log_step)
-                for sigma in source
-            ]
-        )
-        if fine:
-            # Sample the broadened templates onto the measurement grid.
-            sampled = np.column_stack(
-                [
-                    np.interp(measurement_energies, fine_energies, column)
-                    for column in broadened.T
-                ]
+        if resolution_factor > 0:
+            # The known resolution of the instrument, together with the
+            # fitted width of the detector.
+            sigma_relative = _resolution_sigma(
+                fine_energies,
+                detector_sigma=detector_width,
+                factor=resolution_factor,
+                flight_path=flight_path,
+                time_bin=time_bin,
+                rebin_width=rebin_width,
+                moderator_pulse=moderator_pulse,
             )
         else:
-            sampled = broadened
+            # A constant width, together with the width of the analysis
+            # grid, which is always there because the data are binned
+            # onto it.
+            sigma_relative = np.full(
+                fine_energies.size,
+                np.sqrt(relative_width**2 + _rebin_resolution(rebin_width) ** 2),
+            )
+        key = None
+        if use_cache:
+            key = BroadeningKey(
+                measurement_energies=measurement_energies,
+                refinement=refinement,
+                relative_width=relative_width,
+                detector_sigma=detector_width,
+                resolution_factor=resolution_factor,
+                flight_path=flight_path,
+                time_bin=time_bin,
+                rebin_width=rebin_width,
+                moderator_pulse=moderator_pulse,
+            )
+        sampled = _broadened_matrix(
+            source=source,
+            fine_energies=fine_energies,
+            measurement_energies=measurement_energies,
+            fine_log_step=fine_log_step,
+            sigma_relative=sigma_relative,
+            fine=fine,
+            key=key,
+            cache_dir=cache_dir,
+        )
 
         if fixed_composition is not None:
             # The composition of the sample is known, so the shape of the
@@ -1603,6 +2032,7 @@ def fit_region(
                     split_scales,
                     fixed_shape_max,
                     resolution_factor,
+                    detector_width,
                 )
 
     assert best is not None
@@ -1613,6 +2043,7 @@ def fit_region(
         split_scales,
         fixed_shape_max,
         resolution_factor,
+        detector_width,
     ) = best
     if normalise:
         # The amplitude is the first parameter of the fit vector.
@@ -1754,6 +2185,7 @@ def fit_region(
             else float(np.sum(areal_densities))
         ),
         resolution_factor=resolution_factor,
+        detector_broadening=detector_width,
         amplitude=fitted_amplitude,
         isotopes={
             entry.name: entry.mass
@@ -1770,7 +2202,7 @@ def fit_regions(
     *,
     energies: np.ndarray | None = None,
     templates: TemplateSet | None = None,
-    broadenings: Sequence[float] = DEFAULT_BROADENINGS,
+    broadenings: Sequence[float] = (),
     floor: float | None = None,
     refinement: int = DEFAULT_REFINEMENT,
     separate_continuum: bool = False,
@@ -1779,7 +2211,14 @@ def fit_regions(
     unsaturated_only: bool = False,
     fixed_amount: SampleMetadata | None = None,
     resolution_factors: Sequence[float] = DEFAULT_RESOLUTION_FACTORS,
+    detector_widths: Sequence[float] = (DEFAULT_DETECTOR_WIDTH,),
+    flight_path: float = DEFAULT_FLIGHT_PATH,
+    time_bin: float = DEFAULT_TIME_BIN,
+    rebin_width: float = DEFAULT_REBIN_WIDTH,
+    moderator_pulse: float = DEFAULT_MODERATOR_PULSE,
     normalise: bool = True,
+    use_cache: bool = True,
+    cache_dir: str | Path | None = None,
 ) -> list[ENDFfitResult]:
     """Fit a stack of profiles against the ENDF cross-sections.
 
@@ -1808,9 +2247,25 @@ def fit_regions(
         A known composition of the sample.
     unsaturated_only : bool
         Whether to leave the saturated bins out of the fit.
+    resolution_factors : sequence of float
+        The factors by which the known resolution is multiplied.
+    detector_widths : sequence of float
+        The relative Gaussian widths of the detector that are tried.
+    flight_path : float
+        The flight path of the instrument, in metres.
+    time_bin : float
+        The width of a time-of-flight bin, in seconds.
+    rebin_width : float
+        The width of the analysis grid, relative.
+    moderator_pulse : float
+        The width of the initial neutron pulse, in seconds.
     normalise : bool
         Whether to normalise the modelled transmission by its median, in
         the same way as the measured profile.
+    use_cache : bool
+        Whether to keep the broadened templates on disk and reuse them.
+    cache_dir : str or pathlib.Path, optional
+        Where the broadened templates are cached.
 
     Returns:
         One result per profile.
@@ -1831,7 +2286,14 @@ def fit_regions(
             unsaturated_only=unsaturated_only,
             fixed_amount=fixed_amount,
             resolution_factors=resolution_factors,
+            detector_widths=detector_widths,
+            flight_path=flight_path,
+            time_bin=time_bin,
+            rebin_width=rebin_width,
+            moderator_pulse=moderator_pulse,
             normalise=normalise,
+            use_cache=use_cache,
+            cache_dir=cache_dir,
         )
         for profile in profiles
     ]
@@ -2131,6 +2593,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=500.0,
         help=("The upper edge of the energy range used by --discover, in eV."),
     )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help=(
+            "Do not keep the broadened templates on disk. The broadening "
+            "is one of the expensive parts of a fit, and the result "
+            "depends only on the templates, the measurement grid and the "
+            "broadening option, so it is cached by default."
+        ),
+    )
+    parser.add_argument(
+        "--search-resolution",
+        action="store_true",
+        help=(
+            "Search over the resolution of the instrument instead of using "
+            "the measured value. The resolution was calibrated from the "
+            "gold standard, so it does not normally need to be fitted; "
+            "this is for data from a different instrument or a different "
+            "setting. The width that fits best is reported, but it is "
+            "not a measurement of the resolution."
+        ),
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Where the broadened templates are cached. Defaults to a "
+            ".cache/broadened directory next to the package."
+        ),
+    )
     args = parser.parse_args(argv)
 
     # The fit needs a profile and an energy grid. They can come from a
@@ -2325,6 +2818,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             unsaturated_only=args.unsaturated_only,
             fixed_amount=region_metadata,
             normalise=not args.no_normalise,
+            use_cache=not args.no_cache,
+            cache_dir=args.cache_dir,
+            **(
+                {
+                    "broadenings": DEFAULT_BROADENINGS,
+                    "resolution_factors": (0.0, 1.0, 2.0),
+                    "detector_widths": DEFAULT_DETECTOR_WIDTHS,
+                }
+                if args.search_resolution
+                else {}
+            ),
         )
         row: dict = {
             "region": names[index],

@@ -2,6 +2,7 @@
 
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 
@@ -170,7 +171,17 @@ class SimplexTests(unittest.TestCase):
 
 
 class FixedAmountFitTests(unittest.TestCase):
-    """Tests for fitting the relative abundance with a known amount."""
+    """Tests for fitting the relative abundance with a known amount.
+
+    The synthetic profiles are built from templates that have not been
+    broadened, so the fits use a constant width of zero.
+    """
+
+    # The options that fit the synthetic, unbroadened profiles.
+    NO_BROADENING: ClassVar[dict] = {
+        "broadenings": (0.0,),
+        "resolution_factors": (),
+    }
 
     def _templates(self):
         energies = np.geomspace(1.0, 500.0, 400)
@@ -221,7 +232,11 @@ class FixedAmountFitTests(unittest.TestCase):
         profile = self._profile(templates, metadata, fractions)
 
         result = fit_region(
-            profile, ["Cu", "Zn"], templates=templates, fixed_amount=metadata
+            profile,
+            ["Cu", "Zn"],
+            templates=templates,
+            fixed_amount=metadata,
+            **self.NO_BROADENING,
         )
         self.assertAlmostEqual(result.fractions[0], 0.4, places=4)
         self.assertAlmostEqual(result.fractions[1], 0.6, places=4)
@@ -232,7 +247,11 @@ class FixedAmountFitTests(unittest.TestCase):
         profile = self._profile(templates, metadata, {"Cu": 0.4, "Zn": 0.6})
 
         result = fit_region(
-            profile, ["Cu", "Zn"], templates=templates, fixed_amount=metadata
+            profile,
+            ["Cu", "Zn"],
+            templates=templates,
+            fixed_amount=metadata,
+            **self.NO_BROADENING,
         )
         self.assertIsNotNone(result.mass_fractions)
         # The number fractions are 0.4 and 0.6, but copper is the lighter
@@ -248,7 +267,11 @@ class FixedAmountFitTests(unittest.TestCase):
         profile = self._profile(templates, metadata, {"Cu": 0.4, "Zn": 0.6})
 
         result = fit_region(
-            profile, ["Cu", "Zn"], templates=templates, fixed_amount=metadata
+            profile,
+            ["Cu", "Zn"],
+            templates=templates,
+            fixed_amount=metadata,
+            **self.NO_BROADENING,
         )
         self.assertAlmostEqual(result.total_areal_density, metadata.total_areal_density)
 
@@ -281,7 +304,11 @@ class FixedAmountFitTests(unittest.TestCase):
         profile = self._profile(templates, metadata, {"Cu": 0.4, "Zn": 0.6})
 
         result = fit_region(
-            profile, ["Cu", "Zn"], templates=templates, fixed_amount=metadata
+            profile,
+            ["Cu", "Zn"],
+            templates=templates,
+            fixed_amount=metadata,
+            **self.NO_BROADENING,
         )
         self.assertAlmostEqual(result.fractions[0], 0.4, places=4)
         self.assertNotAlmostEqual(

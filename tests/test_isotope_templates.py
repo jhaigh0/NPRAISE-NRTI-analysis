@@ -1,6 +1,7 @@
 """Tests for the isotope templates and the isotope fits."""
 
 import unittest
+from typing import ClassVar
 
 import numpy as np
 
@@ -93,7 +94,17 @@ class IsotopeTemplateTests(unittest.TestCase):
 
 
 class IsotopeFitTests(unittest.TestCase):
-    """Tests for fitting a profile against the isotopes of an element."""
+    """Tests for fitting a profile against the isotopes of an element.
+
+    The synthetic profiles are built from templates that have not been
+    broadened, so the fits use a constant width of zero.
+    """
+
+    # The options that fit the synthetic, unbroadened profiles.
+    NO_BROADENING: ClassVar[dict] = {
+        "broadenings": (0.0,),
+        "resolution_factors": (),
+    }
 
     def _templates(self):
         """A synthetic template set with two isotopes of one element."""
@@ -136,34 +147,44 @@ class IsotopeFitTests(unittest.TestCase):
     def test_a_pure_isotope_is_found(self):
         templates = self._templates()
         profile = self._profile(templates, 1.0)
-        result = fit_region(profile, ["Ag-107", "Ag-109"], templates=templates)
+        result = fit_region(
+            profile, ["Ag-107", "Ag-109"], templates=templates, **self.NO_BROADENING
+        )
         self.assertAlmostEqual(result.atomic_fractions[0], 1.0, places=3)
         self.assertAlmostEqual(result.atomic_fractions[1], 0.0, places=3)
 
     def test_the_other_pure_isotope_is_found(self):
         templates = self._templates()
         profile = self._profile(templates, 0.0)
-        result = fit_region(profile, ["Ag-107", "Ag-109"], templates=templates)
+        result = fit_region(
+            profile, ["Ag-107", "Ag-109"], templates=templates, **self.NO_BROADENING
+        )
         self.assertAlmostEqual(result.atomic_fractions[0], 0.0, places=3)
         self.assertAlmostEqual(result.atomic_fractions[1], 1.0, places=3)
 
     def test_a_mixture_is_found(self):
         templates = self._templates()
         profile = self._profile(templates, 0.3)
-        result = fit_region(profile, ["Ag-107", "Ag-109"], templates=templates)
+        result = fit_region(
+            profile, ["Ag-107", "Ag-109"], templates=templates, **self.NO_BROADENING
+        )
         self.assertAlmostEqual(result.atomic_fractions[0], 0.3, places=2)
         self.assertAlmostEqual(result.atomic_fractions[1], 0.7, places=2)
 
     def test_the_isotope_numbers_are_reported(self):
         templates = self._templates()
         profile = self._profile(templates, 0.5)
-        result = fit_region(profile, ["Ag-107", "Ag-109"], templates=templates)
+        result = fit_region(
+            profile, ["Ag-107", "Ag-109"], templates=templates, **self.NO_BROADENING
+        )
         self.assertEqual(result.isotopes, {"Ag-107": 107, "Ag-109": 109})
 
     def test_the_mass_fractions_use_the_isotope_masses(self):
         templates = self._templates()
         profile = self._profile(templates, 0.5)
-        result = fit_region(profile, ["Ag-107", "Ag-109"], templates=templates)
+        result = fit_region(
+            profile, ["Ag-107", "Ag-109"], templates=templates, **self.NO_BROADENING
+        )
         self.assertIsNotNone(result.mass_fractions)
         # Silver-107 is the lighter of the two, so a 50-50 mix of atoms
         # is a little under 50 % by mass.

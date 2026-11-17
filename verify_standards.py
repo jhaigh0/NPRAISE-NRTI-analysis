@@ -16,11 +16,17 @@ Run it with:
 
 import json
 import os
+import sys
 import time
 
 import numpy as np
 
-from data_manipulation.fit_endf import _load_workspaces, fit_region
+from data_manipulation.fit_endf import (
+    DEFAULT_BROADENINGS,
+    DEFAULT_DETECTOR_WIDTHS,
+    _load_workspaces,
+    fit_region,
+)
 from data_manipulation.sample_metadata import load_metadata
 from endf_database_util.templates import build_fine_templates
 
@@ -56,6 +62,19 @@ def main() -> int:
     names, profiles, x_bins = _load_workspaces(paths, [0.63])
     centres = np.sqrt(x_bins[:-1] * x_bins[1:]) / 1000.0
 
+    # The resolution of the instrument was measured from the gold
+    # standard, so it is used as it is. Pass --search-resolution to fit
+    # it instead, which is only useful for checking that the measured
+    # value is the right one.
+    search_options: dict = {}
+    if "--search-resolution" in sys.argv:
+        search_options = {
+            "broadenings": DEFAULT_BROADENINGS,
+            "resolution_factors": (0.0, 1.0, 2.0),
+            "detector_widths": DEFAULT_DETECTOR_WIDTHS,
+        }
+        print("searching over the resolution", flush=True)
+
     results = {}
     for name, folder, elements in STANDARDS:
         profile = profiles[names.index(name)]
@@ -73,15 +92,16 @@ def main() -> int:
         templates = build_fine_templates(elements, centres, refinement=60)
         print(f"templates built in {time.time() - t0:.1f} s", flush=True)
 
-        # The free fit: every element is fitted on its own.
+        # The free fit: every element is fitted on its own. The
+        # resolution of the instrument is the measured one, so it is not
+        # fitted.
         t0 = time.time()
         free = fit_region(
             profile,
             elements,
             templates=templates,
             floor=info.floor,
-            broadenings=(0.0, 0.002, 0.005, 0.01, 0.02, 0.03),
-            resolution_factors=(0.0, 1.0, 2.0),
+            **search_options,
         )
         free_ad = dict(zip(free.symbols, np.asarray(free.areal_densities)))
         print(
@@ -106,9 +126,8 @@ def main() -> int:
             elements,
             templates=templates,
             floor=info.floor,
-            broadenings=(0.0, 0.002, 0.005, 0.01, 0.02, 0.03),
-            resolution_factors=(0.0, 1.0, 2.0),
             fixed_composition=info.composition,
+            **search_options,
         )
         fixed_ad = dict(zip(fixed.symbols, np.asarray(fixed.areal_densities)))
         print(

@@ -1,6 +1,8 @@
 __pycache__/
 endf_database_util/.cache/*
+.cache/
 .vscode/*
+verify_standards.json
 
 # pixi environments
 .pixi/*
