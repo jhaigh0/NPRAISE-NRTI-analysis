@@ -104,6 +104,7 @@ class IsotopeFitTests(unittest.TestCase):
     NO_BROADENING: ClassVar[dict] = {
         "broadenings": (0.0,),
         "resolution_factors": (),
+        "doppler": False,
     }
 
     def _templates(self):

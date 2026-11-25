@@ -51,8 +51,10 @@ from data_manipulation.fit_endf import (
     DEFAULT_FLIGHT_PATH,
     DEFAULT_MODERATOR_PULSE,
     DEFAULT_REBIN_WIDTH,
+    DEFAULT_SAMPLE_TEMPERATURE,
     DEFAULT_TIME_BIN,
     _broaden_with_sigmas,
+    _doppler_resolution,
     _rebin_resolution,
 )
 from endf_database_util.templates import build_fine_templates
@@ -177,6 +179,9 @@ def build_design(
     time_bin,
     rebin_width=DEFAULT_REBIN_WIDTH,
     moderator_pulse=DEFAULT_MODERATOR_PULSE,
+    doppler_mass=197,
+    temperature=DEFAULT_SAMPLE_TEMPERATURE,
+    total_only=False,
 ):
     """The broadened template, sampled onto the measurement grid.
 
@@ -184,7 +189,22 @@ def build_design(
     quadrature: the width of the time-of-flight binning, the width of
     the initial neutron pulse, the width of the analysis grid, and the
     resolution of the detector.
+
+    The Doppler broadening of the gold foil is added on top of those.
+    It is not part of the template, because the templates are
+    reconstructed from the resolved resonance parameters of the ENDF
+    evaluation, which are given at zero kelvin.
+
+    When ``total_only`` is set, the template is broadened by a single
+    Gaussian of the given width and nothing else. That measures the
+    total width of the measured feature, which is what the resolution
+    has to add up to, without assuming how it is split up.
     """
+    if total_only:
+        sigma = np.full(fine_energies.size, float(detector_sigma))
+        broadened = _broaden_with_sigmas(raw, sigma, log_step)
+        return np.interp(measurement_energies, fine_energies, broadened) / scale
+
     known = _rebin_resolution(rebin_width)
     if time_bin > 0.0:
         tof = tof_sigma(fine_energies, time_bin, moderator_pulse=moderator_pulse)
@@ -192,6 +212,9 @@ def build_design(
     sigma = np.sqrt(detector_sigma**2 + known**2)
     if np.isscalar(sigma):
         sigma = np.full(fine_energies.size, float(sigma))
+    if doppler_mass:
+        doppler = _doppler_resolution(fine_energies, doppler_mass, temperature)
+        sigma = np.sqrt(sigma**2 + doppler**2)
     broadened = _broaden_with_sigmas(raw, sigma, log_step)
     return np.interp(measurement_energies, fine_energies, broadened) / scale
 
@@ -327,7 +350,7 @@ def main() -> int:
     print(" width%   chi2/dof   median N.t   median amp")
     best_total = None
     for width in np.arange(0.0, 0.0205, 0.0005):
-        entry = evaluate("total", detector_sigma=width, time_bin=0.0)
+        entry = evaluate("total", detector_sigma=width, time_bin=0.0, total_only=True)
         if best_total is None or entry["chi_squared"] < best_total["chi_squared"]:
             best_total = entry
         if abs(width % 0.002) < 1.0e-9:
@@ -422,8 +445,9 @@ def main() -> int:
     # The split into the known terms and the detector is then worked
     # out from it. The width of the time-of-flight bin is known from
     # the acquisition, the width of the moderator pulse is known from
-    # the beamline, and the width of the analysis grid is known from
-    # the rebinning, so the detector takes what is left over. Doing it
+    # the beamline, the width of the analysis grid is known from the
+    # rebinning, and the Doppler broadening of the foil is known from
+    # its temperature, so the detector takes what is left over. Doing it
     # this way round, rather than fitting the detector and adding the
     # known terms to it, keeps the total equal to the measured total.
     total = float(best_total["detector_sigma"])
@@ -433,7 +457,10 @@ def main() -> int:
     pulse = tof_sigma(np.array([energy]), 0.0, moderator_pulse=DEFAULT_MODERATOR_PULSE)[
         0
     ]
-    remainder = total**2 - tof**2 - pulse**2 - rebin**2
+    doppler = float(
+        _doppler_resolution(np.array([energy]), 197, DEFAULT_SAMPLE_TEMPERATURE)[0]
+    )
+    remainder = total**2 - tof**2 - pulse**2 - rebin**2 - doppler**2
     if remainder <= 0.0:
         raise ValueError(
             "The measured total width is smaller than the known terms "
@@ -444,7 +471,7 @@ def main() -> int:
     print("\n=== the resolution at each probe ===")
     print(
         f"  {'E (eV)':>9s} {'total':>9s} {'tof':>8s} {'pulse':>8s}"
-        f" {'rebin':>8s} {'detector':>9s}"
+        f" {'doppler':>8s} {'rebin':>8s} {'detector':>9s}"
     )
     totals = []
     for energy, _low, _high in PROBES:
@@ -452,11 +479,14 @@ def main() -> int:
         pulse = tof_sigma(
             np.array([energy]), 0.0, moderator_pulse=DEFAULT_MODERATOR_PULSE
         )[0]
+        doppler = float(
+            _doppler_resolution(np.array([energy]), 197, DEFAULT_SAMPLE_TEMPERATURE)[0]
+        )
         totals.append(total)
         print(
             f"  {energy:9.3f} {100 * total:8.3f} % {100 * tof:7.3f} %"
-            f" {100 * pulse:7.3f} % {100 * rebin:7.3f} %"
-            f" {100 * detector:8.3f} %"
+            f" {100 * pulse:7.3f} % {100 * doppler:7.3f} %"
+            f" {100 * rebin:7.3f} % {100 * detector:8.3f} %"
         )
 
     with open(OUTPUT, "w", encoding="utf-8") as handle:
@@ -486,6 +516,14 @@ def main() -> int:
                     )[0]
                 ),
                 "moderator_pulse_seconds": DEFAULT_MODERATOR_PULSE,
+                "doppler_relative_width": float(
+                    _doppler_resolution(
+                        np.array([PROBES[0][0]]),
+                        197,
+                        DEFAULT_SAMPLE_TEMPERATURE,
+                    )[0]
+                ),
+                "sample_temperature_kelvin": DEFAULT_SAMPLE_TEMPERATURE,
                 "rebin_relative_width": float(rebin),
                 "best_model": best["model"],
                 "results": results,

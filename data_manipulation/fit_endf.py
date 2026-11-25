@@ -108,17 +108,18 @@ DEFAULT_RESOLUTION_FACTORS = (1.0,)
 # instrument to dominate its measured width. The calibration measures
 # the TOTAL relative width of 0.850 % at 60 eV. The known terms are
 # subtracted from it in quadrature: 0.265 % from the time-of-flight
-# binning, 0.367 % from the moderator pulse and 0.144 % from the
-# analysis grid, which leaves 0.705 % for the detector.
+# binning, 0.367 % from the moderator pulse, 0.207 % from the Doppler
+# broadening of the foil and 0.144 % from the analysis grid, which
+# leaves 0.674 % for the detector.
 #
 # The detector's resolution does not depend on the energy, so one number
 # describes the whole range. The default is the measured value. The
 # values tried when a search is asked for bracket it.
-DEFAULT_DETECTOR_WIDTH = 0.00705
+DEFAULT_DETECTOR_WIDTH = 0.00674
 DEFAULT_DETECTOR_WIDTHS = (
     0.004,
     0.006,
-    0.00705,
+    0.00674,
     0.010,
     0.012,
 )
@@ -158,6 +159,24 @@ DEFAULT_MODERATOR_PULSE = 400.0e-9
 # data onto a grid of bins that are 0.5 % wide, which averages the
 # spectrum over that width and so broadens every feature in it.
 DEFAULT_REBIN_WIDTH = 0.005
+
+# The temperature of the samples, in kelvin, and the constants that the
+# Doppler broadening needs.
+#
+# The samples are metal foils that sit in the beam at room temperature,
+# so their nuclei are moving and the resonances are Doppler broadened.
+# The templates are reconstructed from the resolved resonance parameters
+# of the ENDF evaluation, which are given at zero kelvin, so this
+# broadening has to be applied to them.
+#
+# The temperature is a property of the measurement rather than of the
+# instrument, so it can be given per sample. The value here is the
+# default, and it is the one to use when nothing else is known.
+DEFAULT_SAMPLE_TEMPERATURE = 293.6
+NEUTRON_MASS = 1.67492749804e-27
+ATOMIC_MASS_UNIT = 1.66053906660e-27
+BOLTZMANN = 1.380649e-23
+JOULES_PER_EV = 1.602176634e-19
 
 # How many times finer than the measurement grid the cross-sections are
 # evaluated on. The measurement grid has a step of about 0.5 %, which is
@@ -509,6 +528,54 @@ def _rebin_resolution(rebin_width: float = DEFAULT_REBIN_WIDTH) -> float:
         The equivalent Gaussian width, relative.
     """
     return rebin_width / np.sqrt(12.0)
+
+
+def _doppler_resolution(
+    energies: np.ndarray,
+    mass_number: float,
+    temperature: float = DEFAULT_SAMPLE_TEMPERATURE,
+) -> np.ndarray:
+    """The relative width of the Doppler broadening of a resonance.
+
+    The nuclei of the sample are moving, because the sample is at a
+    temperature, and the energy of a neutron in the frame of a nucleus
+    is shifted by the motion of that nucleus. The shift is a random
+    quantity, so it broadens the resonance.
+
+    The width of the shift is
+
+    .. math::
+
+        \\frac{\\Delta E}{E} = \\sqrt{\\frac{2 k T m_n}{m_t E}}
+
+    where :math:`m_t` is the mass of the target nucleus and
+    :math:`m_n` the mass of the neutron. The width therefore grows as
+    the inverse square root of the energy, which is the opposite of the
+    resolution of the instrument, and it is largest at the low
+    epithermal energies where the resonances are sharpest.
+
+    The templates are reconstructed from the resolved resonance
+    parameters of the ENDF evaluation, which are given at zero kelvin,
+    so this broadening is not in them and has to be applied here.
+
+    Parameters
+    ----------
+    energies: The energies in eV.
+    mass_number: The mass number of the target nucleus.
+    temperature: The temperature of the sample in kelvin.
+
+    Returns:
+        The relative Gaussian width at each energy.
+    """
+    if temperature <= 0.0 or mass_number <= 0.0:
+        return np.zeros(np.asarray(energies, dtype=float).shape)
+    energies = np.asarray(energies, dtype=float)
+    # The mass of the target nucleus, in kilograms.
+    target_mass = mass_number * ATOMIC_MASS_UNIT
+    joules = energies * JOULES_PER_EV
+    return np.sqrt(
+        2.0 * BOLTZMANN * temperature * NEUTRON_MASS / (target_mass * joules)
+    )
 
 
 def _resolution_sigma(
@@ -1165,6 +1232,8 @@ def _broadened_matrix(
     fine: bool,
     key: BroadeningKey | None,
     cache_dir: str | Path | None,
+    doppler_masses: list[float] | None = None,
+    temperature: float = DEFAULT_SAMPLE_TEMPERATURE,
 ) -> np.ndarray:
     """Broaden the templates and sample them onto the measurement grid.
 
@@ -1191,6 +1260,13 @@ def _broadened_matrix(
         not cached.
     cache_dir : str or pathlib.Path, optional
         Where the cache is written.
+    doppler_masses : list of float, optional
+        The mass number of the target nucleus of each template, for the
+        Doppler broadening. When it is ``None`` no Doppler broadening is
+        applied.
+    temperature : float
+        The temperature of the sample in kelvin, for the Doppler
+        broadening.
 
     Returns:
         The broadened templates, one column per template.
@@ -1205,9 +1281,19 @@ def _broadened_matrix(
         ):
             return cached
 
-    broadened = np.column_stack(
-        [_broaden_with_sigmas(sigma, sigma_relative, fine_log_step) for sigma in source]
-    )
+    columns = []
+    for index, cross_section in enumerate(source):
+        sigma = sigma_relative
+        if doppler_masses is not None:
+            # The Doppler broadening depends on the mass of the target
+            # nucleus, so it is different for every element and has to
+            # be added to the width of that element alone.
+            mass = doppler_masses[index]
+            if mass and mass > 0.0:
+                doppler = _doppler_resolution(fine_energies, mass, temperature)
+                sigma = np.sqrt(sigma**2 + doppler**2)
+        columns.append(_broaden_with_sigmas(cross_section, sigma, fine_log_step))
+    broadened = np.column_stack(columns)
     if fine:
         # Sample the broadened templates onto the measurement grid.
         sampled = np.column_stack(
@@ -1244,6 +1330,8 @@ def fit_region(
     time_bin: float = DEFAULT_TIME_BIN,
     rebin_width: float = DEFAULT_REBIN_WIDTH,
     moderator_pulse: float = DEFAULT_MODERATOR_PULSE,
+    doppler: bool = True,
+    temperature: float = DEFAULT_SAMPLE_TEMPERATURE,
     normalise: bool = True,
     amplitude_bounds: tuple[float, float] | None = None,
     drop_unconstrained: bool = True,
@@ -1532,6 +1620,10 @@ def fit_region(
     fitted_symbols = []
     fitted_entries: list[_TemplateEntry] = []
     unconstrained: list[str] = []
+    # The mass number of the target nucleus of each fitted entry, for
+    # the Doppler broadening. It is the mass number of the isotope for
+    # an isotope, and the standard atomic weight for an element.
+    doppler_masses: list[float] = []
     # When the composition or the amount of material is known from the
     # metadata, the elements are constrained by that rather than by the
     # spectrum, so the flat ones are kept.
@@ -1562,6 +1654,9 @@ def fit_region(
         scales.append(scale)
         raw_cross_sections.append(sigma)
         cross_sections.append(sigma / scale)
+        doppler_masses.append(
+            float(entry.mass) if entry.mass else (entry.atomic_mass or 0.0)
+        )
 
     if not fitted_symbols:
         raise ValueError(
@@ -1651,6 +1746,8 @@ def fit_region(
                 time_bin=time_bin,
                 rebin_width=rebin_width,
                 moderator_pulse=moderator_pulse,
+                temperature=temperature if doppler else 0.0,
+                doppler=doppler,
             )
         sampled = _broadened_matrix(
             source=source,
@@ -1661,6 +1758,8 @@ def fit_region(
             fine=fine,
             key=key,
             cache_dir=cache_dir,
+            doppler_masses=doppler_masses if doppler else None,
+            temperature=temperature,
         )
 
         if fixed_composition is not None:
@@ -2216,6 +2315,8 @@ def fit_regions(
     time_bin: float = DEFAULT_TIME_BIN,
     rebin_width: float = DEFAULT_REBIN_WIDTH,
     moderator_pulse: float = DEFAULT_MODERATOR_PULSE,
+    doppler: bool = True,
+    temperature: float = DEFAULT_SAMPLE_TEMPERATURE,
     normalise: bool = True,
     use_cache: bool = True,
     cache_dir: str | Path | None = None,
@@ -2259,6 +2360,11 @@ def fit_regions(
         The width of the analysis grid, relative.
     moderator_pulse : float
         The width of the initial neutron pulse, in seconds.
+    doppler : bool
+        Whether to apply the Doppler broadening of the sample.
+    temperature : float
+        The temperature of the sample in kelvin, for the Doppler
+        broadening.
     normalise : bool
         Whether to normalise the modelled transmission by its median, in
         the same way as the measured profile.
@@ -2291,6 +2397,8 @@ def fit_regions(
             time_bin=time_bin,
             rebin_width=rebin_width,
             moderator_pulse=moderator_pulse,
+            doppler=doppler,
+            temperature=temperature,
             normalise=normalise,
             use_cache=use_cache,
             cache_dir=cache_dir,
@@ -2624,6 +2732,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             ".cache/broadened directory next to the package."
         ),
     )
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help=(
+            "The temperature of the sample in kelvin, for the Doppler "
+            "broadening of the resonances. It overrides the temperature "
+            "of the metadata of the region. The default is the value of "
+            "the metadata, or room temperature when there is none."
+        ),
+    )
+    parser.add_argument(
+        "--no-doppler",
+        action="store_true",
+        help=(
+            "Do not apply the Doppler broadening of the sample. The "
+            "templates are reconstructed from the resolved resonance "
+            "parameters of the ENDF evaluation, which are given at zero "
+            "kelvin, so the broadening of the moving nuclei of a sample "
+            "at room temperature has to be added. This turns it off, "
+            "which is only useful for checking what it does."
+        ),
+    )
     args = parser.parse_args(argv)
 
     # The fit needs a profile and an energy grid. They can come from a
@@ -2817,6 +2948,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             fixed_composition=compositions.get(names[index]),
             unsaturated_only=args.unsaturated_only,
             fixed_amount=region_metadata,
+            doppler=not args.no_doppler,
+            temperature=(
+                args.temperature
+                if args.temperature is not None
+                else (
+                    region_metadata.temperature
+                    if region_metadata is not None
+                    and region_metadata.temperature is not None
+                    else DEFAULT_SAMPLE_TEMPERATURE
+                )
+            ),
             normalise=not args.no_normalise,
             use_cache=not args.no_cache,
             cache_dir=args.cache_dir,

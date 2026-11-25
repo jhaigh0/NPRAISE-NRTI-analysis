@@ -784,7 +784,8 @@ the product of the amount of material and the cross-section, and only the
 metadata breaks that degeneracy.
 
 `data_manipulation/sample_metadata.py` holds that metadata: the thickness
-of each sample, its composition, its density and its measured floor. It
+of each sample, its composition, its density, its measured floor and its
+temperature. It
 can be read from a YAML file or from the Excel spreadsheet of the
 standards, and `configs/standards_metadata.yaml` holds the metadata of the
 standards as it is currently known.
@@ -885,8 +886,9 @@ saturates.
 | --- | --- |
 | the time-of-flight binning | 0.265 % at 60 eV, growing as √E |
 | the moderator pulse | 0.367 % at 60 eV, growing as √E |
+| the Doppler broadening | 0.207 % at 60 eV, shrinking as 1/√E |
 | the analysis grid | 0.144 % |
-| the detector | 0.705 % |
+| the detector | 0.674 % |
 | **the total** | **0.850 % at 60 eV** |
 
 Two details matter here, and both were wrong before. A time-of-flight
@@ -904,6 +906,17 @@ like the time-of-flight binning, so it gives a resolution that grows as
 one quoted for the INES beamline in Marcucci *et al.*, *Scientific
 Reports* **15**, 19344 (2025), which is the instrument this data was
 measured on.
+
+The **Doppler broadening** is the one term that *shrinks* as the energy
+rises. The nuclei of the sample are moving, so the resonance is smeared
+by `√(2 k_B T m_n / (m_t E))`, which goes as 1/√E. It is applied per
+element, using the mass of the isotope being fitted, or the atomic mass
+for an element. The templates built from the ENDF resolved resonance
+parameters are at 0 K, so without this term the model is sharper than
+the sample really is. The temperature comes from the `temperature`
+field of the sample metadata, in kelvin, and falls back to 293.6 K
+(20 °C) when the metadata does not give one; `--temperature` overrides
+it and `--no-doppler` switches it off.
 
 The **total** is the quantity that is measured directly, as a single
 Gaussian, and it is the one that does not depend on how the resolution
@@ -1066,32 +1079,33 @@ gold foil run at 0.850 % at 60 eV. The relative resolution is
 dE/E = 2 * dt / t = 2 * dt * sqrt(E / (2 * m * L))
 ````
 
-for the time-of-flight binning alone, which is 0.0012 at 1 eV, 0.0264 at
-500 eV and 0.0476 at 1626 eV, with the moderator pulse, the detector and
-the analysis grid added in quadrature on top. The total is 0.0072 at
-1 eV, 0.0149 at 500 eV and 0.0246 at 1626 eV. The visibility of a
-resonance, the ratio of its
+for the time-of-flight binning alone, which is 0.0003 at 1 eV, 0.0076 at
+500 eV and 0.0137 at 1626 eV, with the moderator pulse, the detector, the
+analysis grid and the Doppler broadening added in quadrature on top. The
+total is 0.0175 at 1 eV, 0.0148 at 500 eV and 0.0245 at 1626 eV. The
+visibility of a resonance, the ratio of its
 width to the resolution, is therefore:
 
 | Element | Resonance | Γt/E | dE/E | Visibility |
 | --- | --- | --- | --- | --- |
-| Ag | 5.2 eV | 0.359 | 0.0084 | 43 |
-| Au | 4.5 eV | 0.323 | 0.0084 | 38 |
-| Mn | 340.8 eV | 3.068 | 0.0105 | 293 |
-| Co | 132.0 eV | 3.033 | 0.0092 | 328 |
-| Fe | 1151 eV | 0.013 | 0.0143 | 0.91 |
-| Ni | 1290 eV | 0.009 | 0.0148 | 0.61 |
-| Cr | 1626 eV | 0.004 | 0.0161 | 0.25 |
+| Ag | 5.2 eV | 0.359 | 0.0119 | 30 |
+| Au | 4.5 eV | 0.323 | 0.0103 | 31 |
+| Mn | 340.8 eV | 3.068 | 0.0129 | 238 |
+| Co | 132.0 eV | 3.033 | 0.0099 | 305 |
+| Fe | 1151 eV | 0.013 | 0.0209 | 0.62 |
+| Ni | 1290 eV | 0.009 | 0.0220 | 0.41 |
+| Cr | 1626 eV | 0.004 | 0.0245 | 0.16 |
 
 The visibility of chromium, nickel and iron is still far too small to be
 useful, but the margin over the other elements has narrowed a great deal:
 the resolution is now dominated by the detector rather than by the
 time-of-flight binning, and the detector's contribution does not grow with
-the energy.
+the energy. At the lowest energies the Doppler broadening of the sample
+takes over instead, because it grows as 1/√E.
 
 The resolution gets *worse* as the energy rises, because the flight time
 grows as the square root of the energy while the time bins stay fixed. The
-chromium, nickel and iron resonances above 500 eV are 25 to 250 times too
+chromium, nickel and iron resonances above 500 eV are 1.6 to 6 times too
 narrow to be seen. The growth is now much slower than it used to be
 assumed, because the detector's own resolution does not grow with the
 energy and now accounts for most of the total.

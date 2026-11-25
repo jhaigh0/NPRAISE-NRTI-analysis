@@ -162,15 +162,16 @@ The resolution of the instrument has been **measured**, from the gold
 foil standard, so it does not have to be guessed. The model is
 
 ````text
-σ_total(E) = √( σ_detector² + σ_tof(E)² + σ_pulse(E)² + σ_rebin² )
+σ_total(E) = √( σ_detector² + σ_tof(E)² + σ_pulse(E)² + σ_rebin² + σ_doppler(E)² )
 ````
 
 | Term | Source | Size |
 | --- | --- | --- |
 | `σ_tof(E)` | the 1 µs time-of-flight bins | 0.265 % at 60 eV, growing as √E |
 | `σ_pulse(E)` | the ~400 ns initial neutron pulse | 0.367 % at 60 eV, growing as √E |
+| `σ_doppler(E)` | the thermal motion of the sample nuclei | 0.207 % at 60 eV, shrinking as 1/√E |
 | `σ_rebin` | the 0.5 % analysis grid | 0.144 %, constant |
-| `σ_detector` | the detector itself | **0.705 %**, measured, constant |
+| `σ_detector` | the detector itself | **0.674 %**, measured, constant |
 
 giving a total relative resolution of **0.850 % at 60 eV**, which is the
 quantity measured directly as a single Gaussian.
@@ -196,6 +197,18 @@ Three details matter and two of them were wrong before:
   detector spread over about 400 ns. That is a time uncertainty like the
   time-of-flight binning, so it gives a resolution that grows as √E and it
   is added in quadrature with the binning.
+- **The sample nuclei are moving.** The Doppler broadening of the resonance
+  is `√(2 k_B T m_n / (m_t E))`, so it is the one term that *shrinks* as the
+  energy rises. It is applied **per element**, using the mass of the
+  isotope being fitted, or the atomic mass for an element. The templates
+  built from the ENDF resolved resonance parameters are at 0 K, so without
+  this term the model is sharper than the sample really is.
+
+The Doppler term needs the temperature of the sample. It is taken from the
+`temperature` field of the sample metadata, in kelvin, and falls back to
+`DEFAULT_SAMPLE_TEMPERATURE` (293.6 K, i.e. 20 °C) when the metadata does
+not give one. It can be overridden on the command line with
+`--temperature`, and switched off entirely with `--no-doppler`.
 
 The measurement was made by `calibrate_resolution.py`, from the `Gold_Id`
 run and the empty-beam run before it. The probe is the 60.2914 eV
@@ -242,9 +255,9 @@ onto the measurement grid.
 
 The broadened templates depend on only a few things: the templates
 themselves, the measurement grid, the refinement of the fine grid, the
-broadening option and the geometry of the instrument. None of those
-change within a fit, so the result can be kept and reused
-(`data_manipulation/broadening_cache.py`).
+broadening option, the geometry of the instrument and the sample
+temperature. None of those change within a fit, so the result can be kept
+and reused (`data_manipulation/broadening_cache.py`).
 
 **What is cached is the sampled design matrix, not the fine grid.** The
 fine grid holds 74 760 points for each template, which is 35.9 MB for
@@ -510,6 +523,8 @@ The name after `=` is the region name, used to look the metadata up.
 | `--no-cache` | do not cache the broadened templates |
 | `--cache-dir` | where to cache them |
 | `--search-resolution` | fit the resolution instead of using the measured value |
+| `--temperature` | the sample temperature in kelvin, for the Doppler broadening |
+| `--no-doppler` | do not apply the Doppler broadening |
 | `--output` | write a CSV instead of printing to stdout |
 
 The CSV has one row per region, with `fraction_<symbol>`,
@@ -562,8 +577,9 @@ any change to the model.
 - **The resolution is measured, not modelled from first principles.** The
   total relative resolution of 0.850 % at 60 eV was calibrated from a gold
   foil run (`calibrate_resolution.py`), which splits it into 0.265 % from
-  the time-of-flight binning, 0.367 % from the moderator pulse, 0.144 %
-  from the analysis grid and 0.705 %
+  the time-of-flight binning, 0.367 % from the moderator pulse, 0.207 %
+  from the Doppler broadening of the sample, 0.144 %
+  from the analysis grid and 0.674 %
   from the detector. The detector term is assumed constant with energy,
   because there was no data to measure it at more than one energy. The
   calibration used the 60.2914 eV gold resonance: the strong 4.8997 eV

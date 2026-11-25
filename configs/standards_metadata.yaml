@@ -19,6 +19,9 @@
 #   floor          the transmission floor of this measurement, which is
 #                  the ratio of the sample side to the empty side
 #                  background. It is specific to each measurement.
+#   temperature    the temperature of the sample, in kelvin. It is used
+#                  for the Doppler broadening of the resonances. When it
+#                  is not given, 293.6 K (20 C) is assumed.
 #   notes          free text
 #
 # The compositions come from the 'Standard with nGEM.xlsx' spreadsheet.

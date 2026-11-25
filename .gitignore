@@ -7,3 +7,8 @@ verify_standards.json
 # pixi environments
 .pixi/*
 !.pixi/config.toml
+
+# scratch scripts and logs from diagnostic sessions
+scratch/
+_*.py
+_*.log

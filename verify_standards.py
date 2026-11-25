@@ -24,6 +24,7 @@ import numpy as np
 from data_manipulation.fit_endf import (
     DEFAULT_BROADENINGS,
     DEFAULT_DETECTOR_WIDTHS,
+    DEFAULT_SAMPLE_TEMPERATURE,
     _load_workspaces,
     fit_region,
 )
@@ -75,6 +76,14 @@ def main() -> int:
         }
         print("searching over the resolution", flush=True)
 
+    # The Doppler broadening of the sample is on by default. Pass
+    # --no-doppler to turn it off, which is only useful for checking
+    # what it does.
+    doppler_options: dict = {}
+    if "--no-doppler" in sys.argv:
+        doppler_options = {"doppler": False}
+        print("not applying the Doppler broadening", flush=True)
+
     results = {}
     for name, folder, elements in STANDARDS:
         profile = profiles[names.index(name)]
@@ -101,6 +110,12 @@ def main() -> int:
             elements,
             templates=templates,
             floor=info.floor,
+            temperature=(
+                info.temperature
+                if info.temperature is not None
+                else DEFAULT_SAMPLE_TEMPERATURE
+            ),
+            **doppler_options,
             **search_options,
         )
         free_ad = dict(zip(free.symbols, np.asarray(free.areal_densities)))
@@ -127,6 +142,12 @@ def main() -> int:
             templates=templates,
             floor=info.floor,
             fixed_composition=info.composition,
+            temperature=(
+                info.temperature
+                if info.temperature is not None
+                else DEFAULT_SAMPLE_TEMPERATURE
+            ),
+            **doppler_options,
             **search_options,
         )
         fixed_ad = dict(zip(fixed.symbols, np.asarray(fixed.areal_densities)))

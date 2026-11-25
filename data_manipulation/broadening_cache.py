@@ -82,6 +82,8 @@ class BroadeningKey:
         time_bin: float = 0.0,
         rebin_width: float = 0.0,
         moderator_pulse: float = 0.0,
+        temperature: float = 0.0,
+        doppler: bool = False,
     ) -> None:
         self.measurement_energies = np.asarray(measurement_energies, dtype=float)
         self.refinement = int(refinement)
@@ -92,6 +94,8 @@ class BroadeningKey:
         self.time_bin = float(time_bin)
         self.rebin_width = float(rebin_width)
         self.moderator_pulse = float(moderator_pulse)
+        self.temperature = float(temperature)
+        self.doppler = bool(doppler)
 
     def digest(self, template_digest: str) -> str:
         """Return the cache key for these options and a set of templates.
@@ -121,6 +125,8 @@ class BroadeningKey:
             "time_bin": self.time_bin,
             "rebin_width": self.rebin_width,
             "moderator_pulse": self.moderator_pulse,
+            "temperature": self.temperature,
+            "doppler": self.doppler,
         }
 
     def describe(self) -> str:

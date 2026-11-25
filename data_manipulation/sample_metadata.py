@@ -180,6 +180,12 @@ class SampleMetadata:
         floor: The transmission floor of the measurement of this sample,
             which is the ratio of the sample side to the empty side
             background. It is specific to each measurement.
+        temperature: The temperature of the sample in kelvin, when it is
+            known. It is used for the Doppler broadening of the
+            resonances, which depends on how fast the nuclei of the
+            sample are moving. When it is not given the default of
+            :data:`~data_manipulation.fit_endf.DEFAULT_SAMPLE_TEMPERATURE`
+            is used.
         notes: Free text notes about the sample.
     """
 
@@ -190,6 +196,7 @@ class SampleMetadata:
     area_cm2: float | None = None
     mass_g: float | None = None
     floor: float | None = None
+    temperature: float | None = None
     notes: str = ""
 
     def __post_init__(self) -> None:
@@ -320,6 +327,7 @@ class SampleMetadata:
             "area_cm2",
             "mass_g",
             "floor",
+            "temperature",
             "notes",
         }
         unknown = set(raw) - known - {"thickness_mm", "elements"}
@@ -358,6 +366,11 @@ class SampleMetadata:
             ),
             mass_g=(float(raw["mass_g"]) if raw.get("mass_g") is not None else None),
             floor=float(raw["floor"]) if raw.get("floor") is not None else None,
+            temperature=(
+                float(raw["temperature"])
+                if raw.get("temperature") is not None
+                else None
+            ),
             notes=str(raw.get("notes", "")),
         )
 

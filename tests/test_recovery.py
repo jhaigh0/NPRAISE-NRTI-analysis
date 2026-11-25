@@ -88,6 +88,9 @@ class _Spectrum:
             "floor": 0.0,
             "broadenings": (0.0,),
             "resolution_factors": (),
+            # The synthetic spectra are built from templates that have
+            # not been broadened, so the Doppler broadening is off too.
+            "doppler": False,
         }
         options.update(kwargs)
         return fit_region(profile, self.symbols, **options)

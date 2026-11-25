@@ -27,6 +27,7 @@ from data_manipulation.fit_endf import (
     _atomic_mass,
     _broaden,
     _broaden_energy_dependent,
+    _doppler_resolution,
     _flight_resolution,
     _gaussian_smooth,
     _rebin_resolution,
@@ -216,6 +217,43 @@ class ResolutionModelTests(unittest.TestCase):
         )
         self.assertTrue(np.all(with_pulse > without))
 
+    def test_the_doppler_width_matches_the_known_value(self):
+        """The Doppler width of gold-197 at 60 eV is 0.489 % FWHM."""
+        width = float(_doppler_resolution(np.array([60.0]), 197)[0])
+        # The full width at half maximum of a Gaussian is 2.3548 times
+        # its standard deviation. The reference value of 0.4887 % is
+        # the textbook one, which is rounded.
+        self.assertAlmostEqual(100.0 * 2.3548 * width, 0.4887, places=2)
+
+    def test_the_doppler_width_grows_as_the_inverse_square_root(self):
+        """Doppler broadening is largest at low energy."""
+        energies = np.geomspace(1.0, 500.0, 50)
+        widths = _doppler_resolution(energies, 197)
+        self.assertTrue(np.all(np.diff(widths) < 0))
+        # The width times the square root of the energy is constant.
+        np.testing.assert_allclose(
+            widths * np.sqrt(energies),
+            widths[0] * np.sqrt(energies[0]),
+            rtol=1e-12,
+        )
+
+    def test_the_doppler_width_depends_on_the_mass(self):
+        """A heavier target is less broadened."""
+        light = _doppler_resolution(np.array([60.0]), 48)
+        heavy = _doppler_resolution(np.array([60.0]), 197)
+        self.assertTrue(np.all(light > heavy))
+
+    def test_the_doppler_width_grows_with_the_temperature(self):
+        """A hotter sample is more broadened."""
+        cold = _doppler_resolution(np.array([60.0]), 197, temperature=100.0)
+        warm = _doppler_resolution(np.array([60.0]), 197, temperature=300.0)
+        self.assertTrue(np.all(warm > cold))
+
+    def test_no_doppler_width_at_zero_temperature(self):
+        """A sample at absolute zero is not broadened."""
+        width = _doppler_resolution(np.array([60.0]), 197, temperature=0.0)
+        np.testing.assert_allclose(width, 0.0)
+
     def test_the_contributions_are_added_in_quadrature(self):
         """The total width is the root of the sum of the squares."""
         energies = np.array([60.0])
@@ -309,6 +347,20 @@ class BroadeningCacheTests(unittest.TestCase):
         other = self._key(resolution_factor=1.0, moderator_pulse=400.0e-9).digest(
             "templates"
         )
+        self.assertNotEqual(base, other)
+
+    def test_the_key_tells_the_temperature_apart(self):
+        """A different sample temperature gives a different key."""
+        base = self._key(resolution_factor=1.0, doppler=True).digest("templates")
+        other = self._key(
+            resolution_factor=1.0, doppler=True, temperature=100.0
+        ).digest("templates")
+        self.assertNotEqual(base, other)
+
+    def test_the_key_tells_the_doppler_apart(self):
+        """Doppler broadening on and off give different keys."""
+        base = self._key(resolution_factor=1.0, doppler=True).digest("templates")
+        other = self._key(resolution_factor=1.0, doppler=False).digest("templates")
         self.assertNotEqual(base, other)
 
     def test_the_key_tells_the_templates_apart(self):
@@ -481,6 +533,7 @@ class FitRegionTests(unittest.TestCase):
     NO_BROADENING: ClassVar[dict] = {
         "broadenings": (0.0,),
         "resolution_factors": (),
+        "doppler": False,
     }
 
     def _templates(self):
@@ -762,6 +815,7 @@ class FloorTests(unittest.TestCase):
     NO_BROADENING: ClassVar[dict] = {
         "broadenings": (0.0,),
         "resolution_factors": (),
+        "doppler": False,
     }
 
     def _templates(self):
@@ -886,6 +940,7 @@ class FixedCompositionTests(unittest.TestCase):
     NO_BROADENING: ClassVar[dict] = {
         "broadenings": (0.0,),
         "resolution_factors": (),
+        "doppler": False,
     }
 
     def _templates(self):
