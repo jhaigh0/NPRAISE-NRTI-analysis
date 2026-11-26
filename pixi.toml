@@ -22,3 +22,22 @@ matplotlib = ">=3.10.0,<4"
 
 [pypi-dependencies]
 endf = { git = "https://github.com/paulromano/endf-python.git" }
+
+# The machine learning tools are kept in their own feature so that the
+# default environment stays small and the Mantid install is not
+# disturbed by them. Use the `ml` environment for the neural network
+# work:
+#
+#     pixi run -e ml python train_cnn.py
+#
+# The CPU build of PyTorch is used, because the CUDA builds of PyTorch
+# 2.10 and later need a GPU of compute capability 7.5 or better, and
+# the GTX 1050 Ti in the analysis machine is a Pascal card (6.1). On a
+# machine with a newer GPU, replace `pytorch-cpu` with `pytorch` and
+# the matching CUDA runtime.
+[feature.ml.dependencies]
+pytorch-cpu = ">=2.9.0,<3"
+
+[environments]
+default = { features = [], solve-group = "default" }
+ml = { features = ["ml"], solve-group = "ml" }

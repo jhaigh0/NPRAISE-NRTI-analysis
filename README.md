@@ -1262,3 +1262,62 @@ recovers copper in brass with a resonance areal density of 0.0149 against
 > have this problem, and with the corrected resolution model lead is
 > excluded from the candidates altogether, because its only resonance in
 > the range is smeared away.
+
+## Generating synthetic spectra from the ENDF cross-sections
+
+`data_manipulation/synthesize.py` builds spectra from theory rather than
+from the instrument. The cross-section of an element comes from the ENDF
+database, is broadened with the resolution model, and is turned into a
+spectrum with the transmission law `T = exp(-N σ)`, Poisson noise and the
+brightness of the measured standard of that element.
+
+This is what makes it possible to train a classifier without a measured
+sample of every composition. See
+[`docs/synthetic_data.md`](docs/synthetic_data.md) for the details.
+
+```python
+from data_manipulation.synthesize import SyntheticGenerator
+
+generator = SyntheticGenerator.from_dictionary("dictionary_all_elements.npz")
+result = generator.generate("Ag", n_samples=100, seed=0)
+```
+
+or from the command line:
+
+```bash
+pixi run python -m data_manipulation.synthesize \
+    --dictionary dictionary_all_elements.npz \
+    --output-dir synthetic/ --n-samples 100
+```
+
+### Training a 1D CNN on the synthetic data
+
+`train_cnn.py` trains a small 1D CNN on the synthetic spectra and tests it
+on the **measured** standards. PyTorch lives in its own pixi environment, so
+that the default environment stays small and the Mantid install is not
+disturbed by it:
+
+```bash
+pixi run -e ml python train_cnn.py --dictionary dictionary_all_elements.npz
+```
+
+The result is that the CNN does **not** beat a plain logistic regression on
+the same synthetic data. The accuracies are the mean of three seeds:
+
+| model | the accuracy on the measured standards | the range over 3 seeds |
+| --- | --- | --- |
+| a logistic regression | 0.952 | 0.857 to 1.000 |
+| a 1D CNN | 0.952 | 0.857 to 1.000 |
+
+The two models are indistinguishable, and they fail on the same element,
+iron, because the ENDF evaluation of iron does not describe the dips the
+instrument sees. The CNN also underfits its own training set, so the limit
+is the size of the training set rather than the capacity of the network.
+
+> [!WARNING]
+> A classifier trained on synthetic data is a **closed-set** classifier. It
+> identifies the elements it was trained on and nothing else: leave-one-
+> element-out gives 0 out of 7 correct, because an unseen element is always
+> assigned to one of the seen ones. The physics-based fit in `fit_endf.py`
+> does not have this limitation, because it compares against the ENDF
+> library directly rather than learning a decision boundary.
