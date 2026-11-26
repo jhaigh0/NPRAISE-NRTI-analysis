@@ -315,7 +315,8 @@ class SyntheticGenerator:
         the features in the measured spectra.
 
         Args:
-            symbol: The element symbol, e.g. ``'Ag'``.
+            symbol: The element symbol, e.g. ``'Ag'``, or the name of an
+                isotope, e.g. ``'Ag-107'``.
 
         Returns:
             The cross-section in barns, one value per measurement bin.
@@ -323,12 +324,7 @@ class SyntheticGenerator:
         Raises:
             ValueError: If the element is not in the template set.
         """
-        if symbol not in self.templates:
-            raise ValueError(
-                f"The templates do not contain '{symbol}'. The available "
-                f"elements are {', '.join(sorted(self.templates.symbols))}."
-            )
-        template = self.templates[symbol]
+        template = self._template(symbol)
         fine = np.asarray(self.templates.energies, dtype=float)
         raw = np.asarray(template.cross_section, dtype=float)
         log_step = float(np.log(fine[1] / fine[0]))
@@ -341,6 +337,30 @@ class SyntheticGenerator:
         if corrected is not None:
             model = corrected
         return model
+
+    def _template(self, symbol: str):
+        """The template of an element or of an isotope.
+
+        Args:
+            symbol: The element symbol, e.g. ``'Ag'``, or the name of an
+                isotope, e.g. ``'Ag-107'``.
+
+        Returns:
+            The template.
+
+        Raises:
+            ValueError: If the entry is not in the template set.
+        """
+        isotopes = getattr(self.templates, "isotope_templates", {})
+        if symbol in isotopes:
+            return isotopes[symbol]
+        if symbol in self.templates:
+            return self.templates[symbol]
+        available = sorted(self.templates.symbols) + sorted(isotopes)
+        raise ValueError(
+            f"The templates do not contain '{symbol}'. The available "
+            f"entries are {', '.join(available)}."
+        )
 
     def _correct(self, symbol: str, model: np.ndarray) -> np.ndarray | None:
         """The cross-section corrected for the gaps in the ENDF data.
@@ -412,11 +432,28 @@ class SyntheticGenerator:
         rebin = _rebin_resolution(config.rebin_width)
         sigma = np.sqrt(config.detector_width**2 + tof**2 + rebin**2)
         if config.doppler:
-            mass = _atomic_mass(symbol)
+            mass = self._mass(symbol)
             if mass > 0.0:
                 doppler = _doppler_resolution(energies, mass, config.temperature)
                 sigma = np.sqrt(sigma**2 + doppler**2)
         return sigma
+
+    def _mass(self, symbol: str) -> float:
+        """The mass of an element or of an isotope, in atomic mass units.
+
+        Args:
+            symbol: The element symbol, e.g. ``'Ag'``, or the name of an
+                isotope, e.g. ``'Ag-107'``.
+
+        Returns:
+            The mass, or zero when it is not known.
+        """
+        if "-" in symbol:
+            try:
+                return float(symbol.rsplit("-", 1)[1])
+            except ValueError:
+                return 0.0
+        return _atomic_mass(symbol)
 
     def generate(
         self,

@@ -1301,6 +1301,26 @@ disturbed by it:
 pixi run -e ml python train_cnn.py --dictionary dictionary_all_elements.npz
 ```
 
+The trained network can be saved with `--model`, and used again without
+retraining it:
+
+```bash
+pixi run -e ml python train_cnn.py \
+    --dictionary dictionary_all_elements.npz --model cnn.pt
+```
+
+```python
+from train_cnn import load_model, predict
+
+model, classes = load_model("cnn.pt")
+predictions, probabilities = predict(model, spectra, classes)
+```
+
+The checkpoint holds the weights, the class names, the pooling size and the
+feature normalisation, so the network can be rebuilt exactly. The
+standardisation is part of the network itself, so it cannot get out of step
+with the weights.
+
 The result is that the CNN does **not** beat a plain logistic regression on
 the same synthetic data. The accuracies are the mean of three seeds:
 

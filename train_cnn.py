@@ -10,6 +10,12 @@ The network is deliberately small. The spectra are 1246 bins long and
 the features that matter are a handful of resonance dips, so a wide
 network would only overfit the synthetic data.
 
+The trained network can be saved with ``--model`` and used again
+without retraining it::
+
+    pixi run -e ml python train_cnn.py \\
+        --dictionary dictionary_all_elements.npz --model cnn.pt
+
 Example::
 
     pixi run -e ml python train_cnn.py --dictionary dictionary_all_elements.npz
@@ -31,7 +37,10 @@ from data_manipulation.synthesize import SynthesisConfig, SyntheticGenerator
 __all__ = [
     "build_dataset",
     "build_model",
+    "load_model",
     "main",
+    "predict",
+    "save_model",
     "train",
 ]
 
@@ -265,6 +274,91 @@ def train(
     return model, history
 
 
+def save_model(
+    model,
+    path: str | Path,
+    classes: Sequence[str],
+    *,
+    metadata: dict | None = None,
+) -> Path:
+    """Save a trained network to a file.
+
+    The file holds the weights of the network, the names of the classes
+    it was trained on, and the settings needed to rebuild it. The
+    standardisation of the features is part of the network, so it is
+    saved with the weights and does not need to be recomputed.
+
+    Args:
+        model: The trained network.
+        path: Where to write the file.
+        classes: The names of the classes, in the order the network
+            outputs them.
+        metadata: Anything else worth keeping, such as the accuracy.
+
+    Returns:
+        The path that was written.
+    """
+    import torch
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    checkpoint = {
+        "state_dict": model.state_dict(),
+        "classes": [str(name) for name in classes],
+        "pool": int(model.pool.output_size),
+        "n_features": int(model.mean.shape[-1]),
+        "metadata": dict(metadata or {}),
+    }
+    torch.save(checkpoint, path)
+    return path
+
+
+def load_model(path: str | Path):
+    """Load a network that was saved by :func:`save_model`.
+
+    Args:
+        path: The file to read.
+
+    Returns:
+        The network, ready to predict, and the names of its classes.
+    """
+    import torch
+
+    checkpoint = torch.load(path, weights_only=False)
+    model = build_model(
+        len(checkpoint["classes"]),
+        checkpoint["n_features"],
+        pool=checkpoint["pool"],
+    )
+    model.load_state_dict(checkpoint["state_dict"])
+    model.eval()
+    return model, list(checkpoint["classes"])
+
+
+def predict(model, spectra: np.ndarray, classes: Sequence[str]):
+    """Predict the element of each spectrum.
+
+    Args:
+        model: The trained network.
+        spectra: The spectra, one row per spectrum.
+        classes: The names of the classes, in the order the network
+            outputs them.
+
+    Returns:
+        The predicted label of each spectrum and the probability of
+        each class.
+    """
+    import torch
+
+    model.eval()
+    with torch.no_grad():
+        logits = model(torch.tensor(_features(spectra), dtype=torch.float32))
+        probabilities = torch.softmax(logits, dim=1).numpy()
+    predictions = [classes[int(index)] for index in probabilities.argmax(axis=1)]
+    return predictions, probabilities
+
+
 def linear_baseline(
     train_spectra: np.ndarray,
     train_labels: np.ndarray,
@@ -350,6 +444,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Path of the JSON file to write the results to.",
     )
+    parser.add_argument(
+        "--model",
+        type=Path,
+        default=None,
+        help=(
+            "Path of the file to save the trained network to. The "
+            "network of the last seed is saved, so that it can be used "
+            "on new spectra without retraining it."
+        ),
+    )
+    parser.add_argument(
+        "--pool",
+        type=int,
+        default=64,
+        help="How many bins the pooling of the network leaves.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -383,6 +493,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     cnn_accuracies: list[float] = []
     baseline_accuracies: list[float] = []
     histories: list[list[float]] = []
+    model = None
+    classes: list[str] = []
     for trial in range(args.n_seeds):
         seed = args.seed + trial
         train_spectra, train_labels = build_dataset(
@@ -397,6 +509,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             test_labels,
             epochs=args.epochs,
             seed=seed,
+            pool=args.pool,
         )
         histories.append(history)
 
@@ -435,6 +548,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"(the range {min(baseline_accuracies):.3f} to "
         f"{max(baseline_accuracies):.3f})"
     )
+
+    if args.model is not None and model is not None:
+        path = save_model(
+            model,
+            args.model,
+            classes,
+            metadata={
+                "accuracy": accuracy,
+                "seed": args.seed + args.n_seeds - 1,
+                "n_samples": args.n_samples,
+                "epochs": args.epochs,
+                "symbols": symbols,
+            },
+        )
+        print(f"wrote {path}")
 
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
