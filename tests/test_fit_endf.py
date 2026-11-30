@@ -136,18 +136,21 @@ class SmoothingTests(unittest.TestCase):
         values = generator.random(energies.size) * 10.0
         log_step = float(np.log(energies[1]) - np.log(energies[0]))
 
-        # The same blocks, and the same SciPy smoothing on each of them.
+        # The same blocks, each taken from the whole array smoothed by
+        # SciPy with the width of that block. The block must see its
+        # real neighbours, not copies of its own edge values, or a dip
+        # on a boundary is smeared out.
         # The width of the time-of-flight binning is the width of a
         # uniform interval, so the Gaussian of the same standard
         # deviation is narrower by the square root of twelve.
         widths = _flight_resolution(energies, moderator_pulse=0.0)
-        starts = _resolution_blocks(widths)
+        starts = _resolution_blocks(widths / log_step)
         expected = np.empty_like(values)
         ends = np.append(starts[1:], energies.size)
         for start, end in zip(starts, ends):
-            block = values[start:end]
             width = widths[start] / log_step
-            expected[start:end] = gaussian_filter1d(block, width, mode="nearest")
+            smoothed = gaussian_filter1d(values, width, mode="nearest")
+            expected[start:end] = smoothed[start:end]
 
         np.testing.assert_allclose(
             _broaden_energy_dependent(

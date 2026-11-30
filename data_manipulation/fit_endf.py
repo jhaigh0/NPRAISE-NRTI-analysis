@@ -684,8 +684,17 @@ def _broaden_with_sigmas(
     broadened = np.empty_like(cross_section)
     starts = _resolution_blocks(widths)
     ends = np.append(starts[1:], len(cross_section))
+    size = len(cross_section)
     for start, end in zip(starts, ends):
-        broadened[start:end] = _gaussian_smooth(cross_section[start:end], widths[start])
+        # Each block is smoothed together with its real neighbours, out
+        # to the reach of the kernel, and only the block itself is kept.
+        # Smoothing the block on its own would pad it with copies of its
+        # edge values, which smears out any dip that sits on a boundary.
+        reach = int(4.0 * widths[start] + 0.5) + 1
+        low = max(start - reach, 0)
+        high = min(end + reach, size)
+        smoothed = _gaussian_smooth(cross_section[low:high], widths[start])
+        broadened[start:end] = smoothed[start - low : end - low]
     return broadened
 
 
