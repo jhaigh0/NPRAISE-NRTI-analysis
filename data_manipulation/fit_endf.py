@@ -2426,8 +2426,14 @@ def _load_dictionary(path: Path) -> tuple[list[str], np.ndarray, np.ndarray]:
 
 
 def _load_workspaces(
-    paths: Sequence[str], l2_values: Sequence[float]
-) -> tuple[list[str], list[np.ndarray], np.ndarray]:
+    paths: Sequence[str],
+    l2_values: Sequence[float],
+    *,
+    with_uncertainties: bool = False,
+) -> (
+    tuple[list[str], list[np.ndarray], np.ndarray]
+    | tuple[list[str], list[np.ndarray], np.ndarray, list[np.ndarray]]
+):
     """Load raw selection workspaces and turn them into profiles.
 
     Each workspace is converted from time of flight to energy at every
@@ -2446,9 +2452,15 @@ def _load_workspaces(
         The workspace files to load.
     l2_values : sequence of float
         The sample-detector distances to convert at.
+    with_uncertainties : bool
+        Whether to return the uncertainty of each profile as well. The
+        spectra are averaged with Mantid's ``SumSpectra``, so the errors
+        that Mantid propagated through the reduction are kept.
 
     Returns:
-        The names of the regions, their profiles, and the bin edges.
+        The names of the regions, their profiles, and the bin edges,
+        followed by the uncertainty of each profile when
+        ``with_uncertainties`` is set.
 
     Raises:
         FileNotFoundError: If one of the files does not exist.
@@ -2457,10 +2469,15 @@ def _load_workspaces(
     """
     from mantid.simpleapi import Load
 
-    from data_loading.load_and_normalise import convert_TOF_to_energy
+    from data_loading.load_and_normalise import (
+        average_spectrum,
+        combine_conversions,
+        convert_TOF_to_energy,
+    )
 
     names: list[str] = []
     profiles: list[np.ndarray] = []
+    uncertainties: list[np.ndarray] = []
     x_bins: np.ndarray | None = None
 
     for entry in paths:
@@ -2482,6 +2499,7 @@ def _load_workspaces(
             raise ValueError(f"Could not load '{path}': {exc}") from exc
 
         collected = []
+        collected_errors = []
         for l2 in l2_values:
             converted = convert_TOF_to_energy(
                 workspace, l2=l2, output_name=f"{name}_energy_{l2:g}"
@@ -2493,13 +2511,19 @@ def _load_workspaces(
                     f"'{path}' has different bin edges to the other "
                     "workspaces, so the spectra cannot be compared."
                 )
-            collected.append(converted.extractY().mean(axis=0))
+            values, errors = average_spectrum(converted)
+            collected.append(values)
+            collected_errors.append(errors)
 
+        profile, uncertainty = combine_conversions(collected, collected_errors)
         names.append(name)
-        profiles.append(np.mean(collected, axis=0))
+        profiles.append(profile)
+        uncertainties.append(uncertainty)
 
     if x_bins is None:
         raise ValueError("No workspaces were given.")
+    if with_uncertainties:
+        return names, profiles, x_bins, uncertainties
     return names, profiles, x_bins
 
 

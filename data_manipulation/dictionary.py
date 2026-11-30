@@ -46,6 +46,9 @@ class DictionaryEntry:
         is_background: Whether the entry describes a background region.
         n_samples: How many spectra the average was taken over.
         source: The file the entry was built from.
+        uncertainty: The standard error of each bin of the profile, as
+            propagated by Mantid through the reduction, or ``None`` when
+            it is not known.
     """
 
     name: str
@@ -54,6 +57,7 @@ class DictionaryEntry:
     is_background: bool = False
     n_samples: int = 0
     source: str = ""
+    uncertainty: np.ndarray | None = None
 
 
 @dataclass
@@ -163,6 +167,12 @@ class Dictionary:
                 [entry.source for entry in self.entries], dtype=str
             ),
         }
+        if self.entries and all(
+            entry.uncertainty is not None for entry in self.entries
+        ):
+            payload["uncertainties"] = np.column_stack(
+                [entry.uncertainty for entry in self.entries]
+            )
         np.savez_compressed(path, **payload)
         return path
 
@@ -184,6 +194,9 @@ class Dictionary:
             n_samples = data["entry_n_samples"]
             sources = data["entry_sources"]
             x_bins = data["x_bins"].copy()
+            uncertainties = (
+                data["uncertainties"].copy() if "uncertainties" in data else None
+            )
 
         entries = []
         for index, name in enumerate(names):
@@ -196,6 +209,11 @@ class Dictionary:
                     is_background=bool(is_background[index]),
                     n_samples=int(n_samples[index]),
                     source=str(sources[index]),
+                    uncertainty=(
+                        None
+                        if uncertainties is None
+                        else uncertainties[:, index].copy()
+                    ),
                 )
             )
         return cls(entries=entries, x_bins=x_bins)
@@ -325,7 +343,11 @@ def build_dictionary_from_selections(
 
     from mantid.simpleapi import Load
 
-    from data_loading.load_and_normalise import convert_TOF_to_energy
+    from data_loading.load_and_normalise import (
+        average_spectrum,
+        combine_conversions,
+        convert_TOF_to_energy,
+    )
 
     if l2_values is None:
         l2_values = [0.63]
@@ -357,6 +379,7 @@ def build_dictionary_from_selections(
         # conversion moves the instrument components of the workspace it is
         # given.
         profiles = []
+        errors = []
         for l2 in l2_values:
             converted = convert_TOF_to_energy(
                 workspace,
@@ -370,9 +393,11 @@ def build_dictionary_from_selections(
                     f"'{path}' has different bin edges to the other "
                     "selections, so the spectra cannot be compared."
                 )
-            profiles.append(converted.extractY().mean(axis=0))
+            values, uncertainty = average_spectrum(converted)
+            profiles.append(values)
+            errors.append(uncertainty)
 
-        profile = np.mean(profiles, axis=0)
+        profile, uncertainty = combine_conversions(profiles, errors)
         n_detectors = workspace.getNumberHistograms()
 
         entries.append(
@@ -383,6 +408,7 @@ def build_dictionary_from_selections(
                 is_background=not spec.isotopes,
                 n_samples=n_detectors * len(l2_values),
                 source=str(path),
+                uncertainty=uncertainty,
             )
         )
 

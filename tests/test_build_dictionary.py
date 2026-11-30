@@ -173,7 +173,11 @@ class BuildFromSelectionsTests(unittest.TestCase):
         y = rng.poisson(10.0, size=(N_PIXELS * N_PIXELS, N_BINS)).astype(float)
 
         full_ws = CreateWorkspace(
-            DataX=edges, DataY=y, NSpec=N_PIXELS * N_PIXELS, UnitX="TOF"
+            DataX=edges,
+            DataY=y,
+            DataE=np.sqrt(y),
+            NSpec=N_PIXELS * N_PIXELS,
+            UnitX="TOF",
         )
         LoadInstrument(full_ws, InstrumentName="NGEM", RewriteSpectraMap=True)
 
@@ -271,6 +275,63 @@ class BuildFromSelectionsTests(unittest.TestCase):
         self.assertEqual(reloaded.entries[0].isotopes, ["Au-197"])
         self.assertTrue(reloaded.entries[1].is_background)
         np.testing.assert_allclose(reloaded.matrix, dictionary.matrix)
+        for before, after in zip(dictionary.entries, reloaded.entries):
+            np.testing.assert_allclose(after.uncertainty, before.uncertainty)
+
+    def test_the_uncertainty_is_kept(self):
+        from data_loading.load_and_normalise import convert_TOF_to_energy
+        from mantid.simpleapi import Load
+
+        dictionary = build_dictionary_from_selections(
+            [SelectionSpec(name="gold", path=self.gold_path, isotopes=["Au-197"])],
+            l2_values=[0.63],
+        )
+        entry = dictionary.entries[0]
+        self.assertIsNotNone(entry.uncertainty)
+        self.assertTrue(np.any(entry.uncertainty > 0.0))
+        self.assertEqual(entry.uncertainty.shape, entry.profile.shape)
+
+        # the mean of the spectra, and the standard error of that mean
+        converted = convert_TOF_to_energy(
+            Load(str(self.gold_path), OutputWorkspace="gold_check_tof"),
+            l2=0.63,
+            output_name="gold_check",
+        )
+        values = converted.extractY()
+        errors = converted.extractE()
+        count = values.shape[0]
+        np.testing.assert_allclose(entry.profile, values.mean(axis=0))
+        np.testing.assert_allclose(
+            entry.uncertainty, np.sqrt(np.sum(errors**2, axis=0)) / count
+        )
+
+    def test_the_uncertainty_does_not_shrink_with_more_l2_values(self):
+        # the conversions at different L2 values are the same counts, so
+        # they must not be treated as independent measurements
+        one = build_dictionary_from_selections(
+            [SelectionSpec(name="gold", path=self.gold_path, isotopes=["Au-197"])],
+            l2_values=[0.63],
+        )
+        four = build_dictionary_from_selections(
+            [SelectionSpec(name="gold", path=self.gold_path, isotopes=["Au-197"])],
+            l2_values=[0.62, 0.63, 0.64, 0.65],
+        )
+        occupied = one.entries[0].uncertainty > 0.0
+        ratio = np.mean(four.entries[0].uncertainty[occupied]) / np.mean(
+            one.entries[0].uncertainty[occupied]
+        )
+        self.assertGreater(ratio, 0.8)
+
+    def test_an_old_dictionary_without_uncertainties_loads(self):
+        dictionary = build_dictionary_from_selections(
+            [SelectionSpec(name="gold", path=self.gold_path, isotopes=["Au-197"])],
+            l2_values=[0.63],
+        )
+        dictionary.entries[0].uncertainty = None
+        path = dictionary.save(self.tmp_path / "old.npz")
+        with np.load(path) as data:
+            self.assertNotIn("uncertainties", data)
+        self.assertIsNone(Dictionary.load(path).entries[0].uncertainty)
 
 
 class BuildConfiguredDictionaryTests(unittest.TestCase):
