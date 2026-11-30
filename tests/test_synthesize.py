@@ -9,11 +9,13 @@ import numpy as np
 from data_manipulation.dictionary import Dictionary, DictionaryEntry
 from data_manipulation.synthesize import (
     DEFAULT_CORRECTION_WINDOW,
+    DEFAULT_FLUX_PATH,
     SynthesisConfig,
     SynthesisResult,
     SyntheticGenerator,
     _best_fit_density,
     _running_median,
+    load_flux,
     main,
 )
 
@@ -196,10 +198,10 @@ class SyntheticGeneratorTests(unittest.TestCase):
             self.dictionary_path, config=config
         )
         result = generator.generate("Ag", n_samples=1, seed=0, density=1.0e-3)
-        cross_section = generator.cross_section("Ag")
+        transmission = generator.transmission(["Ag"], [1.0e-3])
         # the brightness of the measured spectrum is one, so the only
         # factor left is the brightness multiplier of the sample
-        expected = result.brightness[0] * np.exp(-1.0e-3 * cross_section)
+        expected = result.brightness[0] * transmission
         np.testing.assert_allclose(result.spectra[0], expected, rtol=1.0e-3)
 
     def test_the_brightness_multiplier_is_applied(self):
@@ -210,8 +212,7 @@ class SyntheticGeneratorTests(unittest.TestCase):
             self.dictionary_path, config=config
         )
         result = generator.generate("Ag", n_samples=1, seed=0, density=1.0e-3)
-        cross_section = generator.cross_section("Ag")
-        expected = 2.0 * np.exp(-1.0e-3 * cross_section)
+        expected = 2.0 * generator.transmission(["Ag"], [1.0e-3])
         np.testing.assert_allclose(result.spectra[0], expected, rtol=1.0e-3)
 
     def test_a_thicker_sample_has_deeper_dips(self):
@@ -254,22 +255,197 @@ class SyntheticGeneratorTests(unittest.TestCase):
     def test_the_correction_is_off_by_default(self):
         self.assertIsNone(SynthesisConfig().correction_window)
 
-    def test_the_correction_changes_the_cross_section(self):
+    def test_the_correction_changes_the_transmission(self):
         plain = SyntheticGenerator.from_dictionary(self.dictionary_path)
         corrected = SyntheticGenerator.from_dictionary(
             self.dictionary_path,
             config=SynthesisConfig(correction_window=DEFAULT_CORRECTION_WINDOW),
         )
-        plain_section = plain.cross_section("Ag")
-        corrected_section = corrected.cross_section("Ag")
-        self.assertFalse(np.allclose(plain_section, corrected_section))
+        self.assertIsNotNone(corrected._correction("Ag"))
+        plain_transmission = plain.transmission(["Ag"], [1.0e-3])
+        corrected_transmission = corrected.transmission(["Ag"], [1.0e-3])
+        self.assertFalse(np.allclose(plain_transmission, corrected_transmission))
 
-    def test_the_correction_keeps_the_cross_section_positive(self):
+    def test_the_correction_keeps_the_transmission_physical(self):
         corrected = SyntheticGenerator.from_dictionary(
             self.dictionary_path,
             config=SynthesisConfig(correction_window=DEFAULT_CORRECTION_WINDOW),
         )
-        self.assertTrue(np.all(corrected.cross_section("Ag") >= 0.0))
+        for density in (1.0e-5, 1.0e-3, 1.0e-2):
+            transmission = corrected.transmission(["Ag"], [density])
+            self.assertTrue(np.all(np.isfinite(transmission)))
+            self.assertTrue(np.all(transmission > 0.0))
+            self.assertTrue(np.all(transmission <= 1.0 + 1.0e-9))
+
+
+class ForwardModelTests(unittest.TestCase):
+    """Tests that the generator applies the resolution to the transmission."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.dictionary_path = Path(cls._tmp.name) / "dictionary.npz"
+        _make_dictionary(cls.dictionary_path)
+        cls.generator = SyntheticGenerator.from_dictionary(cls.dictionary_path)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def _peak_density(self, optical_depth, low=1.0, high=500.0):
+        """The areal density that gives an optical depth at the peak."""
+        energies = self.generator.fine_energies
+        window = (energies > low) & (energies < high)
+        return optical_depth / self.generator.fine_cross_section("Au")[window].max()
+
+    def test_a_thin_sample_follows_the_smoothed_cross_section(self):
+        density = self._peak_density(0.01)
+        transmission = self.generator.transmission(["Au"], [density])
+        expected = np.exp(-density * self.generator.cross_section("Au"))
+        np.testing.assert_allclose(transmission, expected, atol=1.0e-4)
+
+    def test_a_thick_sample_is_not_saturated_by_the_smoothing(self):
+        # the 60.3 eV resonance of gold is narrower than the resolution;
+        # with the cross-section smoothed before the exponential, an
+        # optical depth of ten at its peak gives a dip that is nearly
+        # black, but smoothing the transmission leaves the neutrons in
+        # the wings of the resolution function
+        density = self._peak_density(10.0, 55.0, 66.0)
+        window = (self.generator.centres > 55.0) & (self.generator.centres < 66.0)
+        resolved = self.generator.transmission(["Au"], [density])[window]
+        smoothed_first = np.exp(-density * self.generator.cross_section("Au"))[window]
+        self.assertLess(smoothed_first.min(), 0.05)
+        self.assertGreater(resolved.min(), 0.2)
+
+    def test_the_transmission_is_between_zero_and_one(self):
+        transmission = self.generator.transmission(["Ag", "Au"], [1.0e-3, 2.0e-3])
+        self.assertTrue(np.all(transmission > 0.0))
+        self.assertTrue(np.all(transmission <= 1.0 + 1.0e-9))
+
+    def test_layers_multiply(self):
+        # without the resolution, two layers transmit the product of
+        # their transmissions; the resolution only spoils that inside
+        # the dips, so the check is on the fine grid
+        ag = self.generator.fine_cross_section("Ag")
+        au = self.generator.fine_cross_section("Au")
+        together = np.exp(-(1.0e-3 * ag + 2.0e-3 * au))
+        np.testing.assert_allclose(
+            together, np.exp(-1.0e-3 * ag) * np.exp(-2.0e-3 * au)
+        )
+
+    def test_many_samples_at_once_match_one_at_a_time(self):
+        densities = np.array([[1.0e-4, 0.0], [0.0, 3.0e-3], [2.0e-3, 1.0e-3]])
+        together = self.generator.transmission(["Ag", "Au"], densities)
+        for row, density in zip(together, densities):
+            alone = self.generator.transmission(["Ag", "Au"], density)
+            np.testing.assert_allclose(row, alone)
+
+    def test_the_wrong_number_of_densities_raises(self):
+        with self.assertRaises(ValueError):
+            self.generator.transmission(["Ag", "Au"], [1.0e-3])
+
+    def test_the_mixture_uses_the_shares_of_the_density(self):
+        config = SynthesisConfig(
+            count_range=(1.0e9, 1.0e9), brightness_range=(1.0, 1.0)
+        )
+        generator = SyntheticGenerator.from_dictionary(
+            self.dictionary_path, config=config
+        )
+        result = generator.generate_mixture(
+            ["Ag", "Au"], [0.25, 0.75], n_samples=1, seed=0, density=4.0e-3
+        )
+        expected = generator.transmission(["Ag", "Au"], [1.0e-3, 3.0e-3])
+        np.testing.assert_allclose(
+            result.spectra[0], expected, rtol=1.0e-3, atol=1.0e-6
+        )
+
+
+class NoiseModelTests(unittest.TestCase):
+    """Tests for the counts, the flux and the background."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.dictionary_path = Path(cls._tmp.name) / "dictionary.npz"
+        _make_dictionary(cls.dictionary_path)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def _generator(self, flux=DEFAULT_FLUX_PATH, **settings):
+        config = SynthesisConfig(
+            brightness_range=(1.0, 1.0), count_range=(1000.0, 1000.0), **settings
+        )
+        return SyntheticGenerator.from_dictionary(
+            self.dictionary_path, config=config, flux=flux
+        )
+
+    def test_the_bundled_flux_falls_with_energy(self):
+        generator = self._generator()
+        self.assertAlmostEqual(float(np.median(generator.flux)), 1.0, places=6)
+        self.assertGreater(generator.flux[0], 3.0 * generator.flux[-1])
+
+    def test_load_flux_keeps_the_shape(self):
+        edges = np.geomspace(1000.0, 500000.0, 101)
+        centres = np.sqrt(edges[:-1] * edges[1:]) / 1000.0
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "flux.npz"
+            np.savez(path, x_bins=edges, counts=1.0 / centres)
+            flux = load_flux(path, centres)
+        np.testing.assert_allclose(flux * centres, (flux * centres)[0], rtol=1.0e-9)
+        self.assertAlmostEqual(float(np.median(flux)), 1.0, places=9)
+
+    def test_the_noise_is_larger_where_the_flux_is_lower(self):
+        generator = self._generator(open_beam_ratio=None)
+        result = generator.generate("Ag", n_samples=400, seed=0, density=1.0e-9)
+        spread = result.spectra.std(axis=0)
+        # the relative noise goes as one over the square root of the flux
+        expected = 1.0 / np.sqrt(1000.0 * generator.flux)
+        np.testing.assert_allclose(spread, expected, rtol=0.2)
+
+    def test_a_flat_flux_gives_the_same_noise_everywhere(self):
+        generator = self._generator(flux=None, open_beam_ratio=None)
+        np.testing.assert_array_equal(generator.flux, 1.0)
+        result = generator.generate("Ag", n_samples=400, seed=0, density=1.0e-9)
+        np.testing.assert_allclose(
+            result.spectra.std(axis=0), 1.0 / np.sqrt(1000.0), rtol=0.2
+        )
+
+    def test_the_empty_beam_adds_noise(self):
+        exact = self._generator(open_beam_ratio=None)
+        noisy = self._generator(open_beam_ratio=1.0)
+        exact_spread = exact.generate("Ag", n_samples=300, seed=0, density=1.0e-9)
+        noisy_spread = noisy.generate("Ag", n_samples=300, seed=0, density=1.0e-9)
+        ratio = noisy_spread.spectra.std() / exact_spread.spectra.std()
+        # two equal Poisson counts double the variance
+        self.assertAlmostEqual(ratio, np.sqrt(2.0), delta=0.15)
+
+    def test_the_background_fills_the_dips(self):
+        generator = SyntheticGenerator.from_dictionary(
+            self.dictionary_path,
+            config=SynthesisConfig(
+                count_range=(1.0e9, 1.0e9),
+                brightness_range=(1.0, 1.0),
+                background_range=(0.2, 0.2),
+            ),
+        )
+        result = generator.generate("Au", n_samples=1, seed=0, density=1.0)
+        transmission = generator.transmission(["Au"], [1.0])
+        np.testing.assert_allclose(
+            result.spectra[0], 0.2 + 0.8 * transmission, rtol=1.0e-3, atol=1.0e-4
+        )
+        np.testing.assert_allclose(result.background, 0.2)
+
+    def test_a_bad_background_range_raises(self):
+        with self.assertRaises(ValueError):
+            SynthesisConfig(background_range=(0.0, 1.0)).validate()
+        with self.assertRaises(ValueError):
+            SynthesisConfig(background_range=(0.1, 0.0)).validate()
+
+    def test_a_bad_open_beam_ratio_raises(self):
+        with self.assertRaises(ValueError):
+            SynthesisConfig(open_beam_ratio=0.0).validate()
 
 
 class CommandLineTests(unittest.TestCase):

@@ -6,29 +6,34 @@ trained on them would see a few dozen examples per element, which is
 not enough to train a network and not enough to cover the compositions
 that matter.
 
-This module generates spectra from theory instead. The cross-section of
-an element comes from the ENDF database, reconstructed from the resolved
-resonance parameters and broadened with the resolution of the
-instrument. The spectrum of a sample is then the transmission law
+This module generates spectra from theory instead. The physics is the
+forward model of :mod:`data_manipulation.forward_model`:
 
 .. math::
 
-    T(E) = \\exp\\left(-\\sum_i c_i \\sigma_i(E)\\right)
+    T(E) = R \\otimes \\exp\\left(-\\sum_i N_i \\tilde\\sigma_i(E)\\right)
 
-with the counts of the sample and the background added on top, and
-Poisson noise applied to the result.
+where :math:`\\tilde\\sigma_i` is the cross-section of element ``i``,
+reconstructed from the resolved resonance parameters of the ENDF
+evaluation and Doppler-broadened for the temperature of the sample, and
+:math:`R` is the resolution of the instrument. The resolution is
+applied to the transmission and not to the cross-section, because that
+is what the instrument does; the two only agree for thin samples.
 
-Two things make the synthetic spectra look like the measured ones
-rather than like the cross-sections:
+The noise follows the way the transmission is measured. The sample run
+and the empty-beam run are each a Poisson count, and both follow the
+shape of the neutron flux, which falls by a factor of about twenty from
+1 eV to 500 eV. The transmission is their ratio, so the noise is large
+where the flux is low and both runs contribute to it.
 
-* the **transmission law** is applied, so the resonances appear as dips
-  in the same way as they do in the data, and
-* the **brightness** of each spectrum is set from the measured data, so
-  the synthetic spectra sit at the same level as the real ones.
+Three nuisance parameters are drawn for each spectrum, so that a
+classifier cannot rely on them:
 
-The generator is deliberately close to the fitting code in
-:mod:`data_manipulation.fit_endf`, so that a spectrum generated here
-and a spectrum fitted there are described by the same physics.
+* the **count level**, which sets the noise,
+* the **brightness**, an overall scale on the transmission that stands
+  for the uncertainty in the normalisation of the run, and
+* the **background**, a fraction of the signal that is not removed by
+  the background subtraction and appears as a floor under the dips.
 
 Example::
 
@@ -45,7 +50,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,16 +58,19 @@ import numpy as np
 
 from data_manipulation.dictionary import Dictionary
 from data_manipulation.fit_endf import (
-    DEFAULT_DETECTOR_WIDTH,
     DEFAULT_FLIGHT_PATH,
     DEFAULT_MODERATOR_PULSE,
     DEFAULT_REBIN_WIDTH,
     DEFAULT_SAMPLE_TEMPERATURE,
     DEFAULT_TIME_BIN,
     _broaden_with_sigmas,
-    _doppler_resolution,
-    _flight_resolution,
-    _rebin_resolution,
+)
+from data_manipulation.forward_model import (
+    FORWARD_DETECTOR_WIDTH,
+    doppler_broaden,
+    instrument_resolution,
+    log_step,
+    resolve_transmission,
 )
 from endf_database_util.templates import (
     TemplateSet,
@@ -70,9 +78,11 @@ from endf_database_util.templates import (
 )
 
 __all__ = [
+    "DEFAULT_FLUX_PATH",
     "SynthesisConfig",
     "SynthesisResult",
     "SyntheticGenerator",
+    "load_flux",
     "main",
 ]
 
@@ -84,10 +94,11 @@ __all__ = [
 # thickest.
 DEFAULT_DENSITY_RANGE = (5.0e-6, 1.0e-2)
 
-# The range of the number of counts per bin of the synthetic spectra.
-# The measured standards have between about 380 and 70000 counts per
-# bin, and the noise depends on this number, so it is varied rather
-# than fixed.
+# The range of the number of counts per bin of the sample run, at the
+# median of the flux and before the sample absorbs anything. The
+# measured standards have between about 380 and 70000 counts per bin,
+# and the noise depends on this number, so it is varied rather than
+# fixed.
 DEFAULT_COUNT_RANGE = (300.0, 30000.0)
 
 # The range of the brightness of the synthetic spectra, as a multiplier
@@ -95,6 +106,20 @@ DEFAULT_COUNT_RANGE = (300.0, 30000.0)
 # brightness is a nuisance parameter of the measurement, so it is
 # varied to stop the classifier from relying on it.
 DEFAULT_BRIGHTNESS_RANGE = (0.7, 1.4)
+
+# The range of the background, as a fraction of the signal that is left
+# under the dips. The default is no background, which is what a perfect
+# background subtraction gives.
+DEFAULT_BACKGROUND_RANGE = (0.0, 0.0)
+
+# How many counts the empty-beam run has for each count of the sample
+# run, before the sample absorbs anything. The noise of the empty-beam
+# run is part of the noise of the transmission.
+DEFAULT_OPEN_BEAM_RATIO = 1.0
+
+# The shape of the neutron flux on the analysis grid, from the
+# empty-beam run 26225 summed over every pixel.
+DEFAULT_FLUX_PATH = Path(__file__).with_name("open_beam_flux.npz")
 
 # The width, in bins, of the running median used to smooth the
 # correction that is applied to the ENDF cross-section. The correction
@@ -111,11 +136,18 @@ class SynthesisConfig:
     Attributes:
         density_range: The range of the areal density of the sample, in
             atoms per barn, drawn log-uniformly for each spectrum.
-        count_range: The range of the number of counts per bin, drawn
-            log-uniformly for each spectrum.
+        count_range: The range of the number of counts per bin of the
+            sample run, at the median of the flux and before the sample
+            absorbs anything, drawn log-uniformly for each spectrum.
         brightness_range: The range of the brightness of the spectrum,
             as a multiplier on the brightness of the measured spectrum
             of the same element.
+        background_range: The range of the background, as a fraction
+            of the signal that is left under the dips, drawn uniformly
+            for each spectrum.
+        open_beam_ratio: How many counts the empty-beam run has for
+            each count of the sample run. ``None`` treats the empty-beam
+            run as exact, so that only the sample run is noisy.
         detector_width: The relative Gaussian width of the detector.
         flight_path: The distance from the moderator to the detector, in
             metres.
@@ -149,7 +181,9 @@ class SynthesisConfig:
     density_range: tuple[float, float] = DEFAULT_DENSITY_RANGE
     count_range: tuple[float, float] = DEFAULT_COUNT_RANGE
     brightness_range: tuple[float, float] = DEFAULT_BRIGHTNESS_RANGE
-    detector_width: float = DEFAULT_DETECTOR_WIDTH
+    background_range: tuple[float, float] = DEFAULT_BACKGROUND_RANGE
+    open_beam_ratio: float | None = DEFAULT_OPEN_BEAM_RATIO
+    detector_width: float = FORWARD_DETECTOR_WIDTH
     flight_path: float = DEFAULT_FLIGHT_PATH
     time_bin: float = DEFAULT_TIME_BIN
     rebin_width: float = DEFAULT_REBIN_WIDTH
@@ -175,6 +209,17 @@ class SynthesisConfig:
                 raise ValueError(
                     f"The {name} must be increasing, but it is ({low}, {high})."
                 )
+        low, high = self.background_range
+        if not 0.0 <= low <= high < 1.0:
+            raise ValueError(
+                "The background_range must be increasing and within [0, 1), "
+                f"but it is ({low}, {high})."
+            )
+        if self.open_beam_ratio is not None and self.open_beam_ratio <= 0.0:
+            raise ValueError(
+                "The open-beam ratio must be positive, but it is "
+                f"{self.open_beam_ratio}."
+            )
         if self.detector_width < 0.0:
             raise ValueError(
                 "The detector width cannot be negative, but it is "
@@ -200,8 +245,11 @@ class SynthesisResult:
         x_bins: The bin edges shared by every spectrum.
         symbol: The element the spectra are of.
         densities: The areal density of each spectrum, in atoms per barn.
-        counts: The number of counts per bin of each spectrum.
+        counts: The number of counts per bin of each spectrum, at the
+            median of the flux.
         brightness: The brightness of each spectrum.
+        background: The background of each spectrum, as a fraction of
+            the signal.
     """
 
     spectra: np.ndarray
@@ -210,16 +258,51 @@ class SynthesisResult:
     densities: np.ndarray = field(default_factory=lambda: np.zeros(0))
     counts: np.ndarray = field(default_factory=lambda: np.zeros(0))
     brightness: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    background: np.ndarray = field(default_factory=lambda: np.zeros(0))
+
+
+def load_flux(path: str | Path, centres: np.ndarray) -> np.ndarray:
+    """The shape of the neutron flux on a measurement grid.
+
+    Args:
+        path: A ``.npz`` file with the bin edges in meV as ``x_bins``
+            and the counts of an empty-beam run in each bin as
+            ``counts``.
+        centres: The centres of the measurement bins, in eV.
+
+    Returns:
+        The flux at each centre, scaled so that its median is one.
+
+    Raises:
+        ValueError: If the file holds no usable flux.
+    """
+    with np.load(path) as data:
+        edges = np.asarray(data["x_bins"], dtype=float)
+        counts = np.asarray(data["counts"], dtype=float)
+    source = np.sqrt(edges[:-1] * edges[1:]) / 1000.0
+    if source.size != counts.size or np.any(counts <= 0.0):
+        raise ValueError(f"The flux in '{path}' is not usable.")
+    # The bins of the source are a fixed fraction wide, so the counts
+    # per bin are interpolated in log energy and corrected for any
+    # difference in the width of the bins.
+    source_width = float(np.median(np.diff(np.log(edges))))
+    target = np.asarray(centres, dtype=float)
+    target_width = float(np.median(np.diff(np.log(target)))) if target.size > 1 else 0.0
+    flux = np.exp(np.interp(np.log(target), np.log(source), np.log(counts)))
+    if target_width > 0.0:
+        flux *= target_width / source_width
+    return flux / np.median(flux)
 
 
 class SyntheticGenerator:
     """Generate synthetic spectra of elements from the ENDF cross-sections.
 
-    The generator needs two things: the cross-section of each element,
-    which comes from the ENDF database, and the brightness of each
-    element, which comes from the measured data. The brightness is the
-    level the measured spectrum of that element sits at, and it is what
-    makes the synthetic spectra comparable with the measured ones.
+    The generator needs the cross-section of each element, which comes
+    from the ENDF database, the brightness of each element, which comes
+    from the measured data, and the shape of the neutron flux, which
+    comes from an empty-beam run. The brightness is the level the
+    measured spectrum of that element sits at, and it is what makes the
+    synthetic spectra comparable with the measured ones.
 
     Attributes:
         config: How the spectra are made.
@@ -231,6 +314,8 @@ class SyntheticGenerator:
         measured: The measured spectrum of each element, from the
             dictionary. It is used to make the correction that makes up
             for the gaps in the ENDF data.
+        flux: The shape of the neutron flux at each measurement bin,
+            with a median of one.
     """
 
     def __init__(
@@ -241,6 +326,7 @@ class SyntheticGenerator:
         centres: np.ndarray,
         edges: np.ndarray,
         measured: dict[str, np.ndarray] | None = None,
+        flux: np.ndarray | None = None,
     ) -> None:
         self.config = config
         self.templates = templates
@@ -248,6 +334,19 @@ class SyntheticGenerator:
         self.centres = np.asarray(centres, dtype=float)
         self.edges = np.asarray(edges, dtype=float)
         self.measured = measured or {}
+        self.flux = (
+            np.ones_like(self.centres)
+            if flux is None
+            else np.asarray(flux, dtype=float)
+        )
+        if self.flux.shape != self.centres.shape:
+            raise ValueError(
+                f"The flux has {self.flux.size} values but the grid has "
+                f"{self.centres.size} bins."
+            )
+        self._fine_cache: dict[str, np.ndarray] = {}
+        self._correction_cache: dict[str, np.ndarray | None] = {}
+        self._fine_resolution: np.ndarray | None = None
 
     @classmethod
     def from_dictionary(
@@ -256,6 +355,7 @@ class SyntheticGenerator:
         *,
         config: SynthesisConfig | None = None,
         symbols: Sequence[str] | None = None,
+        flux: str | Path | None = DEFAULT_FLUX_PATH,
     ) -> SyntheticGenerator:
         """Build a generator from a dictionary of measured spectra.
 
@@ -268,6 +368,10 @@ class SyntheticGenerator:
                 it is not given.
             symbols: The elements to make templates for. The default is
                 every element in the dictionary that is not a background.
+            flux: The ``.npz`` file of the empty-beam run that gives the
+                shape of the flux, see :func:`load_flux`. ``None`` makes
+                the flux flat, so that every bin has the same number of
+                counts.
 
         Returns:
             The generator.
@@ -304,15 +408,69 @@ class SyntheticGenerator:
             )
 
         templates = build_fine_templates(wanted, centres, refinement=config.refinement)
-        return cls(config, templates, brightness, centres, edges, measured)
+        shape = None if flux is None else load_flux(flux, centres)
+        return cls(config, templates, brightness, centres, edges, measured, shape)
+
+    # ------------------------------------------------------------------
+    # the physics
+
+    @property
+    def fine_energies(self) -> np.ndarray:
+        """The energies of the fine grid the physics is done on, in eV."""
+        return np.asarray(self.templates.energies, dtype=float)
+
+    def resolution(self) -> np.ndarray:
+        """The relative width of the instrument resolution on the fine grid.
+
+        It does not include the Doppler broadening, which is applied to
+        the cross-section.
+        """
+        if self._fine_resolution is None:
+            config = self.config
+            self._fine_resolution = instrument_resolution(
+                self.fine_energies,
+                detector_width=config.detector_width,
+                flight_path=config.flight_path,
+                time_bin=config.time_bin,
+                moderator_pulse=config.moderator_pulse,
+                rebin_width=config.rebin_width,
+            )
+        return self._fine_resolution
+
+    def fine_cross_section(self, symbol: str) -> np.ndarray:
+        """The Doppler-broadened cross-section of an element on the fine grid.
+
+        Args:
+            symbol: The element symbol, e.g. ``'Ag'``, or the name of an
+                isotope, e.g. ``'Ag-107'``.
+
+        Returns:
+            The cross-section in barns, one value per point of the fine
+            grid.
+
+        Raises:
+            ValueError: If the element is not in the template set.
+        """
+        cached = self._fine_cache.get(symbol)
+        if cached is not None:
+            return cached
+        raw = np.asarray(self._template(symbol).cross_section, dtype=float)
+        if self.config.doppler:
+            raw = doppler_broaden(
+                raw, self.fine_energies, self._mass(symbol), self.config.temperature
+            )
+        self._fine_cache[symbol] = raw
+        return raw
 
     def cross_section(self, symbol: str) -> np.ndarray:
-        """The broadened cross-section of an element on the measurement grid.
+        """The cross-section of an element as the instrument sees it.
 
-        The cross-section is reconstructed from the resolved resonance
-        parameters of the ENDF evaluation and broadened with the
-        resolution of the instrument, so that it has the same width as
-        the features in the measured spectra.
+        This is the Doppler-broadened cross-section smoothed with the
+        resolution of the instrument, on the measurement grid. It is the
+        exact description of a thin sample, for which
+        :math:`T \\approx 1 - N\\sigma`, but it must not be put into the
+        transmission law for a thick one: use :meth:`transmission` for
+        that.
 
         Args:
             symbol: The element symbol, e.g. ``'Ag'``, or the name of an
@@ -324,19 +482,58 @@ class SyntheticGenerator:
         Raises:
             ValueError: If the element is not in the template set.
         """
-        template = self._template(symbol)
-        fine = np.asarray(self.templates.energies, dtype=float)
-        raw = np.asarray(template.cross_section, dtype=float)
-        log_step = float(np.log(fine[1] / fine[0]))
+        fine = self.fine_cross_section(symbol)
+        smoothed = _broaden_with_sigmas(
+            fine, self.resolution(), log_step(self.fine_energies)
+        )
+        return np.interp(self.centres, self.fine_energies, smoothed)
 
-        sigma = self._resolution(fine, symbol)
-        broadened = _broaden_with_sigmas(raw, sigma, log_step)
-        model = np.interp(self.centres, fine, broadened)
+    def transmission(
+        self,
+        symbols: Sequence[str],
+        densities: Sequence[float] | np.ndarray,
+    ) -> np.ndarray:
+        """The transmission of a sample, as the instrument measures it.
 
-        corrected = self._correct(symbol, model)
-        if corrected is not None:
-            model = corrected
-        return model
+        Args:
+            symbols: The elements in the sample.
+            densities: The areal density of each element, in atoms per
+                barn. A two-dimensional array gives one sample per row.
+
+        Returns:
+            The transmission on the measurement grid, one row per sample
+            when the densities are two-dimensional.
+
+        Raises:
+            ValueError: If the number of densities does not match the
+                number of elements.
+        """
+        densities = np.asarray(densities, dtype=float)
+        single = densities.ndim == 1
+        densities = np.atleast_2d(densities)
+        if densities.shape[1] != len(symbols):
+            raise ValueError(
+                f"There are {len(symbols)} elements but {densities.shape[1]} "
+                "densities per sample."
+            )
+        sections = np.stack([self.fine_cross_section(s) for s in symbols])
+        depth = densities @ sections
+        result = resolve_transmission(
+            np.exp(-depth), self.fine_energies, self.resolution(), self.centres
+        )
+        # the correction for the gaps in the ENDF data, in optical depth
+        extra = np.zeros_like(result)
+        corrected = False
+        for column, symbol in enumerate(symbols):
+            correction = self._correction(symbol)
+            if correction is not None:
+                extra += densities[:, column : column + 1] * correction[None, :]
+                corrected = True
+        if corrected:
+            # the correction is empirical and can be negative, so it is
+            # not allowed to make a sample transmit more than nothing
+            result = np.minimum(result * np.exp(-extra), 1.0)
+        return result[0] if single else result
 
     def _template(self, symbol: str):
         """The template of an element or of an isotope.
@@ -362,81 +559,64 @@ class SyntheticGenerator:
             f"entries are {', '.join(available)}."
         )
 
-    def _correct(self, symbol: str, model: np.ndarray) -> np.ndarray | None:
-        """The cross-section corrected for the gaps in the ENDF data.
+    def _correction(self, symbol: str) -> np.ndarray | None:
+        """The correction for the gaps in the ENDF data of an element.
 
         The ENDF evaluation of an element does not always describe the
-        features that the instrument sees. Copper, for instance, has no
-        resolved resonance below 500 eV in the evaluation, but the
-        measured spectrum clearly has dips. The correction carries the
+        features that the instrument sees. The correction carries the
         missing features over into the synthetic spectra.
 
-        The correction is made in the optical depth, because that is
-        the space the transmission law is linear in. The optical depth
-        of the measured spectrum is compared with the optical depth of
-        the best fit ENDF model, and the difference is smoothed with a
-        running median and added back onto the model. The result is
-        divided by the density again, so that the corrected
-        cross-section still scales with the density of the sample.
+        The correction is made in the optical depth. The measured
+        spectrum is fitted with the forward model, the optical depth of
+        the measurement is compared with the optical depth of the best
+        fit, and the difference is smoothed with a running median. It is
+        divided by the fitted density, so that it scales with the
+        density of the sample, and it is applied on top of the resolved
+        transmission.
 
         Args:
             symbol: The element symbol.
-            model: The ENDF model of the element on the measurement grid.
 
         Returns:
-            The corrected cross-section, one value per measurement bin,
-            or ``None`` when no correction is wanted.
+            The correction to the optical depth per unit areal density,
+            one value per measurement bin, or ``None`` when no
+            correction is wanted.
         """
         window = self.config.correction_window
         if window is None:
             return None
+        if symbol in self._correction_cache:
+            return self._correction_cache[symbol]
+        self._correction_cache[symbol] = None
+        correction = self._make_correction(symbol, window)
+        self._correction_cache[symbol] = correction
+        return correction
+
+    def _make_correction(self, symbol: str, window: int) -> np.ndarray | None:
+        """Work out the correction of :meth:`_correction`."""
         measured = self.measured.get(symbol)
-        if measured is None or measured.shape != model.shape:
+        if measured is None or measured.shape != self.centres.shape:
             return None
 
-        density = _best_fit_density(measured, model)
-        if density is None or density <= 0.0:
-            return None
-
-        fit = _fit_transmission(measured, model)
+        fit = _fit_transmission(
+            measured, lambda density: self.transmission([symbol], [density])
+        )
         if fit is None:
             return None
         density, level = fit
-        if level <= 0.0:
+        if density <= 0.0 or level <= 0.0:
             return None
 
-        # the optical depth of the measurement and of the model
+        model = self.transmission([symbol], [density])
         with np.errstate(divide="ignore", invalid="ignore"):
             measured_depth = -np.log(np.clip(measured, 1.0e-12, None) / level)
-        model_depth = density * model
-
-        # the difference between them, smoothed
-        difference = measured_depth - model_depth
-        difference = _running_median(difference, window)
+            model_depth = -np.log(np.clip(model, 1.0e-12, None))
+        difference = _running_median(measured_depth - model_depth, window)
         if not np.all(np.isfinite(difference)):
             return None
-
-        # the corrected optical depth, and the cross-section it implies
-        corrected_depth = model_depth + difference
-        return np.clip(corrected_depth / density, 0.0, None)
-
-    def _resolution(self, energies: np.ndarray, symbol: str) -> np.ndarray:
-        """The total relative width of the resolution at each energy."""
-        config = self.config
-        tof = _flight_resolution(
-            energies,
-            config.flight_path,
-            config.time_bin,
-            config.moderator_pulse,
-        )
-        rebin = _rebin_resolution(config.rebin_width)
-        sigma = np.sqrt(config.detector_width**2 + tof**2 + rebin**2)
-        if config.doppler:
-            mass = self._mass(symbol)
-            if mass > 0.0:
-                doppler = _doppler_resolution(energies, mass, config.temperature)
-                sigma = np.sqrt(sigma**2 + doppler**2)
-        return sigma
+        # the correction cannot make the total optical depth negative
+        difference = np.maximum(difference, -model_depth)
+        return difference / density
 
     def _mass(self, symbol: str) -> float:
         """The mass of an element or of an isotope, in atomic mass units.
@@ -455,6 +635,64 @@ class SyntheticGenerator:
                 return 0.0
         return _atomic_mass(symbol)
 
+    # ------------------------------------------------------------------
+    # the measurement
+
+    def _draw(
+        self, rng: np.random.Generator, n_samples: int, density: float | None
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Draw the density and the nuisance parameters of each spectrum."""
+        config = self.config
+        low, high = config.density_range
+        if density is None:
+            densities = np.exp(rng.uniform(np.log(low), np.log(high), size=n_samples))
+        else:
+            densities = np.full(n_samples, float(density))
+        low, high = config.count_range
+        counts = np.exp(rng.uniform(np.log(low), np.log(high), size=n_samples))
+        low, high = config.brightness_range
+        brightness = rng.uniform(low, high, size=n_samples)
+        low, high = config.background_range
+        background = rng.uniform(low, high, size=n_samples)
+        return densities, counts, brightness, background
+
+    def _measure(
+        self,
+        transmission: np.ndarray,
+        level: np.ndarray,
+        counts: np.ndarray,
+        background: np.ndarray,
+        rng: np.random.Generator,
+    ) -> np.ndarray:
+        """Turn true transmissions into measured, noisy ones.
+
+        Args:
+            transmission: The resolved transmission of each sample, one
+                row per sample.
+            level: The overall scale of each sample, the brightness of
+                the element times the brightness of the spectrum.
+            counts: The number of counts per bin of the sample run of
+                each sample, at the median of the flux.
+            background: The background of each sample, as a fraction of
+                the signal.
+            rng: The random number generator.
+
+        Returns:
+            The measured spectra, one row per sample.
+        """
+        signal = background[:, None] + (1.0 - background[:, None]) * transmission
+        expected = level[:, None] * signal
+        open_beam = counts[:, None] * self.flux[None, :]
+        sample_counts = rng.poisson(np.clip(expected, 0.0, None) * open_beam)
+        ratio = self.config.open_beam_ratio
+        if ratio is None:
+            empty = open_beam
+        else:
+            # the empty-beam run is a Poisson count too, and the
+            # transmission is the ratio of the two runs
+            empty = rng.poisson(ratio * open_beam) / ratio
+        return sample_counts / np.maximum(empty, 1.0 / (ratio or 1.0))
+
     def generate(
         self,
         symbol: str,
@@ -465,9 +703,10 @@ class SyntheticGenerator:
     ) -> SynthesisResult:
         """Generate synthetic spectra of one element.
 
-        Each spectrum has its own areal density, brightness and number
-        of counts, drawn from the ranges of the configuration, so that
-        the set covers the range of samples the instrument can measure.
+        Each spectrum has its own areal density, brightness, background
+        and number of counts, drawn from the ranges of the
+        configuration, so that the set covers the range of samples the
+        instrument can measure.
 
         Args:
             symbol: The element symbol, e.g. ``'Ag'``.
@@ -485,48 +724,8 @@ class SyntheticGenerator:
             ValueError: If the element is not known, or if the number of
                 samples is not positive.
         """
-        if n_samples <= 0:
-            raise ValueError(
-                f"The number of samples must be positive, but it is {n_samples}."
-            )
-        if symbol not in self.brightness:
-            raise ValueError(
-                f"There is no measured spectrum of '{symbol}', so its "
-                "brightness is unknown. The known elements are "
-                f"{', '.join(sorted(self.brightness))}."
-            )
-
-        rng = np.random.default_rng(seed)
-        config = self.config
-        cross_section = self.cross_section(symbol)
-        base_brightness = self.brightness[symbol]
-
-        low, high = config.density_range
-        if density is None:
-            densities = np.exp(rng.uniform(np.log(low), np.log(high), size=n_samples))
-        else:
-            densities = np.full(n_samples, float(density))
-
-        low, high = config.count_range
-        counts = np.exp(rng.uniform(np.log(low), np.log(high), size=n_samples))
-
-        low, high = config.brightness_range
-        brightness = rng.uniform(low, high, size=n_samples)
-
-        spectra = np.empty((n_samples, self.centres.size), dtype=float)
-        for index in range(n_samples):
-            transmission = np.exp(-densities[index] * cross_section)
-            expected = base_brightness * brightness[index] * transmission
-            observed = rng.poisson(expected * counts[index])
-            spectra[index] = observed / counts[index]
-
-        return SynthesisResult(
-            spectra=spectra,
-            x_bins=self.edges,
-            symbol=symbol,
-            densities=densities,
-            counts=counts,
-            brightness=brightness,
+        return self.generate_mixture(
+            [symbol], [1.0], n_samples=n_samples, seed=seed, density=density
         )
 
     def generate_mixture(
@@ -536,13 +735,15 @@ class SyntheticGenerator:
         *,
         n_samples: int = 100,
         seed: int | None = None,
+        density: float | None = None,
     ) -> SynthesisResult:
         """Generate synthetic spectra of a mixture of elements.
 
-        The mixture is linear in the cross-sections, so the spectrum of
-        a mixture of elements with the given fractions is the
-        transmission law applied to the weighted sum of their
-        cross-sections.
+        The mixture is linear in the optical depth: an element with a
+        share ``f`` of a sample of total areal density ``N`` contributes
+        ``f N`` atoms per barn. That holds for any arrangement of the
+        elements along the beam, because the transmissions of layers
+        multiply.
 
         Args:
             symbols: The elements of the mixture.
@@ -550,13 +751,17 @@ class SyntheticGenerator:
                 sum to one.
             n_samples: How many spectra to generate.
             seed: The seed of the random number generator.
+            density: The total areal density of every spectrum, in atoms
+                per barn. It is drawn from the configuration when it is
+                not given.
 
         Returns:
             The generated spectra and the parameters they were made with.
 
         Raises:
-            ValueError: If the two lists are not the same length, or if
-                a fraction is not positive.
+            ValueError: If the two lists are not the same length, if a
+                fraction is not positive, if an element is not known, or
+                if the number of samples is not positive.
         """
         if len(symbols) != len(fractions):
             raise ValueError(
@@ -564,37 +769,38 @@ class SyntheticGenerator:
             )
         if not symbols:
             raise ValueError("A mixture needs at least one element.")
+        if n_samples <= 0:
+            raise ValueError(
+                f"The number of samples must be positive, but it is {n_samples}."
+            )
         weights = np.asarray(fractions, dtype=float)
         if np.any(weights <= 0.0):
             raise ValueError("Every fraction of a mixture must be positive.")
         weights = weights / weights.sum()
+        for symbol in symbols:
+            if symbol not in self.brightness:
+                raise ValueError(
+                    f"There is no measured spectrum of '{symbol}', so its "
+                    "brightness is unknown. The known elements are "
+                    f"{', '.join(sorted(self.brightness))}."
+                )
 
         rng = np.random.default_rng(seed)
-        config = self.config
-
-        combined = np.zeros_like(self.centres)
-        for symbol, weight in zip(symbols, weights):
-            combined += weight * self.cross_section(symbol)
-
-        low, high = config.density_range
-        densities = np.exp(rng.uniform(np.log(low), np.log(high), size=n_samples))
-        low, high = config.count_range
-        counts = np.exp(rng.uniform(np.log(low), np.log(high), size=n_samples))
-        low, high = config.brightness_range
-        brightness = rng.uniform(low, high, size=n_samples)
+        densities, counts, brightness, background = self._draw(
+            rng, n_samples, density
+        )
+        transmission = self.transmission(
+            list(symbols), densities[:, None] * weights[None, :]
+        )
 
         # the brightness of a mixture is the weighted mean of the
         # brightnesses of its parts
         base = sum(
             weight * self.brightness[symbol] for symbol, weight in zip(symbols, weights)
         )
-
-        spectra = np.empty((n_samples, self.centres.size), dtype=float)
-        for index in range(n_samples):
-            transmission = np.exp(-densities[index] * combined)
-            expected = base * brightness[index] * transmission
-            observed = rng.poisson(expected * counts[index])
-            spectra[index] = observed / counts[index]
+        spectra = self._measure(
+            transmission, base * brightness, counts, background, rng
+        )
 
         return SynthesisResult(
             spectra=spectra,
@@ -603,6 +809,7 @@ class SyntheticGenerator:
             densities=densities,
             counts=counts,
             brightness=brightness,
+            background=background,
         )
 
 
@@ -623,56 +830,75 @@ def _running_median(values: np.ndarray, window: int) -> np.ndarray:
 
 
 def _fit_transmission(
-    measured: np.ndarray, model: np.ndarray
+    measured: np.ndarray,
+    model: np.ndarray | Callable[[float], np.ndarray],
 ) -> tuple[float, float] | None:
     """The areal density and brightness that best fit a measured spectrum.
 
-    The measured spectrum is the transmission law
+    The measured spectrum is
 
     .. math::
 
-        T(E) = B \\exp(-N \\sigma(E))
+        T(E) = B \\, T_N(E)
 
-    and both the brightness ``B`` and the areal density ``N`` are
+    where :math:`T_N` is the transmission of a sample of areal density
+    ``N``, and both the brightness ``B`` and the areal density ``N`` are
     fitted. The brightness cannot be taken as the median of the
     measured spectrum, because the dips pull the median down, and
     using it would bias the density low.
 
+    For a given density the best brightness is a linear least-squares
+    solution, so only the density is searched.
+
     Args:
         measured: The measured spectrum.
-        model: The cross-section on the measurement grid.
+        model: Either a function that gives the transmission
+            :math:`T_N` for a density ``N``, or a cross-section on the
+            measurement grid, for which :math:`T_N = \\exp(-N\\sigma)`.
 
     Returns:
         The density in atoms per barn and the brightness, or ``None``
         if the fit cannot be made.
     """
-    from scipy.optimize import minimize
+    from scipy.optimize import minimize_scalar
 
     if not np.all(np.isfinite(measured)) or np.any(measured <= 0.0):
         return None
+    if callable(model):
+        transmission = model
+    else:
+        section = np.asarray(model, dtype=float)
 
-    def residual(parameters: np.ndarray) -> float:
-        density = np.exp(parameters[0])
-        level = np.exp(parameters[1])
-        fitted = level * np.exp(-density * model)
-        return float(np.sqrt(np.mean((measured - fitted) ** 2)))
+        def transmission(density: float) -> np.ndarray:
+            return np.exp(-density * section)
 
-    start = np.array([np.log(1.0e-4), np.log(max(np.median(measured), 1.0e-6))])
+    def solve(log_density: float) -> tuple[float, float]:
+        fitted = transmission(float(np.exp(log_density)))
+        norm = float(np.dot(fitted, fitted))
+        level = float(np.dot(fitted, measured)) / norm if norm > 0.0 else 0.0
+        return float(np.mean((measured - level * fitted) ** 2)), level
+
+    # A coarse scan finds the right basin, and a bounded search refines it.
+    grid = np.linspace(np.log(1.0e-9), np.log(1.0), 46)
+    scores = [solve(value)[0] for value in grid]
+    best = int(np.argmin(scores))
+    low = grid[max(best - 1, 0)]
+    high = grid[min(best + 1, grid.size - 1)]
     try:
-        result = minimize(
-            residual,
-            start,
-            method="Nelder-Mead",
-            options={"xatol": 1.0e-8, "fatol": 1.0e-12, "maxiter": 2000},
+        result = minimize_scalar(
+            lambda value: solve(value)[0],
+            bounds=(low, high),
+            method="bounded",
+            options={"xatol": 1.0e-6},
         )
     except (ValueError, FloatingPointError):
         return None
     if not result.success:
         return None
 
-    density = float(np.exp(result.x[0]))
-    level = float(np.exp(result.x[1]))
-    if not np.isfinite(density) or not np.isfinite(level):
+    density = float(np.exp(result.x))
+    level = solve(result.x)[1]
+    if not np.isfinite(density) or not np.isfinite(level) or level <= 0.0:
         return None
     return density, level
 
@@ -728,6 +954,7 @@ def _save(
         "densities": result.densities,
         "counts": result.counts,
         "brightness": result.brightness,
+        "background": result.background,
     }
     if metadata:
         for key, value in metadata.items():
@@ -785,7 +1012,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--detector-width",
         type=float,
-        default=DEFAULT_DETECTOR_WIDTH,
+        default=FORWARD_DETECTOR_WIDTH,
         help="The relative Gaussian width of the detector.",
     )
     parser.add_argument(
@@ -833,11 +1060,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=DEFAULT_COUNT_RANGE[1],
         help="The highest number of counts per bin.",
     )
+    parser.add_argument(
+        "--background-max",
+        type=float,
+        default=DEFAULT_BACKGROUND_RANGE[1],
+        help=(
+            "The largest background, as a fraction of the signal. The "
+            "background of each spectrum is drawn between zero and this."
+        ),
+    )
+    parser.add_argument(
+        "--open-beam-ratio",
+        type=float,
+        default=DEFAULT_OPEN_BEAM_RATIO,
+        help=(
+            "How many counts the empty-beam run has for each count of the "
+            "sample run. Use zero to treat the empty-beam run as exact."
+        ),
+    )
+    parser.add_argument(
+        "--flux",
+        type=Path,
+        default=DEFAULT_FLUX_PATH,
+        help="The .npz file of the empty-beam run that gives the shape of the flux.",
+    )
+    parser.add_argument(
+        "--flat-flux",
+        action="store_true",
+        help="Give every bin the same number of counts, instead of using --flux.",
+    )
     args = parser.parse_args(argv)
 
     config = SynthesisConfig(
         density_range=(args.density_min, args.density_max),
         count_range=(args.counts_min, args.counts_max),
+        background_range=(0.0, args.background_max),
+        open_beam_ratio=args.open_beam_ratio if args.open_beam_ratio > 0 else None,
         detector_width=args.detector_width,
         temperature=args.temperature,
         doppler=not args.no_doppler,
@@ -848,7 +1106,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         config.validate()
         generator = SyntheticGenerator.from_dictionary(
-            args.dictionary, config=config, symbols=args.symbols
+            args.dictionary,
+            config=config,
+            symbols=args.symbols,
+            flux=None if args.flat_flux else args.flux,
         )
     except (OSError, KeyError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

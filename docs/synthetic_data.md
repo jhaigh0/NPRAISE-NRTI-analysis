@@ -21,15 +21,33 @@ is the transmission law applied to it.
 
 ## 2. What it makes
 
-For an element with cross-section `σ(E)` and a sample of areal density
-`N` (atoms per barn),
+For a sample of elements with Doppler-broadened cross-sections `σ̃ᵢ(E)`
+and areal densities `Nᵢ` (atoms per barn), the instrument measures
 
 ```
-T(E) = exp(-N σ(E))
+T(E) = R ⊗ exp(-Σᵢ Nᵢ σ̃ᵢ(E))
 ```
 
-The synthetic spectrum is that transmission, scaled to the brightness of
-the element and given Poisson noise.
+where `R` is the resolution of the instrument. The physics lives in
+[`forward_model.py`](../data_manipulation/forward_model.py).
+
+The resolution acts on the **transmission**, not on the cross-section.
+Each neutron in a time bin is transmitted with the probability for its
+own true energy, so what is measured is the average of the
+transmission over the resolution. Smoothing the cross-section first,
+`exp(-N R⊗σ)`, is only right for thin samples: at an optical depth of
+ten at the peak of a narrow resonance it makes the dip nearly black,
+and a fit with it gets the areal density low by a factor of two. Only
+the Doppler broadening belongs on `σ`, because it comes from the motion
+of the nuclei of the sample.
+
+The synthetic spectrum is that transmission, scaled to the brightness
+of the element, with a background floor and the noise of the
+measurement. The noise follows the shape of the neutron flux, taken
+from the empty-beam run 26225
+([`open_beam_flux.npz`](../data_manipulation/open_beam_flux.npz)),
+which falls by a factor of about twenty from 1 eV to 500 eV, and both
+the sample and the empty-beam runs are Poisson counts.
 
 Two details make the synthetic spectra look like the measured ones
 rather than like the cross-sections:
@@ -51,16 +69,20 @@ rather than like the cross-sections:
 
 | step | what it does |
 | --- | --- |
-| 1 | The ENDF template, broadened with the full resolution model |
-| 2 | The transmission law `T = exp(-N σ)`, with `N` drawn log-uniformly |
-| 3 | The brightness set to the measured median of that element |
-| 4 | Poisson noise at a random count level |
-| 5 | The classifier input is the raw transmission |
+| 1 | The ENDF template, Doppler-broadened for the temperature of the sample |
+| 2 | The transmission law `exp(-N σ̃)` on the fine grid, with `N` drawn log-uniformly |
+| 3 | The instrument resolution applied to the transmission, sampled onto the measurement grid |
+| 4 | A background floor, `f + (1 - f) T`, and the brightness of the element |
+| 5 | Poisson counts for the sample and the empty beam, following the flux, and their ratio |
+| 6 | The classifier input is the raw transmission |
 
-The broadening uses the same resolution model as the fitting code in
-[`fit_endf.py`](fit_endf.md): the detector width, the time-of-flight
-and moderator contributions, the rebinning, and the Doppler broadening
-of the sample.
+The instrument resolution is the quadrature sum of the time-of-flight
+binning, the moderator pulse, the rebinning and the detector. The
+detector width is 0.775 % (`FORWARD_DETECTOR_WIDTH`), calibrated with
+this model by `calibrate_resolution.py` on the 60.29 eV resonance of
+gold. The fitting code in [`fit_endf.py`](fit_endf.md) still smooths
+the cross-section, and uses the 0.674 % that was calibrated with that
+model.
 
 ### The nuisance parameters
 
@@ -71,8 +93,10 @@ instrument can measure.
 | parameter | range | where it comes from |
 | --- | --- | --- |
 | areal density `N` | 5e-6 to 1e-2 atoms per barn | the densities the measured standards need |
-| counts per bin | 300 to 30000 | the measured standards span 380 to 70000 |
+| counts per bin | 300 to 30000, at the median of the flux | the measured standards span 380 to 70000 |
 | brightness | 0.7 to 1.4 times the measured | a nuisance parameter of the measurement |
+| background | 0 by default (`--background-max`) | the floor left by the background subtraction |
+| empty-beam counts | 1 times the sample counts (`--open-beam-ratio`) | the noise of the normalisation |
 
 The ranges were set from the measured standards, not guessed. The
 measured spectra have between about 380 and 70000 counts per bin
