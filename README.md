@@ -175,6 +175,131 @@ L2 values are used the name ends in `_l2x<n>` instead:
 | `l2_values` | The sample-detector distances used |
 | `spectra_l2` | The distance each sample was taken at |
 
+## Finding the regions of an image
+
+Before a sample can be identified, the image has to be split into the
+areas whose spectra differ: the dark area outside the beam, open beam, and
+each material of the sample. `data_manipulation/segmentation.py` does this
+from a sample run and its empty run, both as raw counts per pixel:
+
+```bash
+pixi run python -m data_manipulation.segmentation \
+    --sample Gd_Ta_foils_6_25041_energy.nxs \
+    --empty Gd_Ta_foils_6_empty_run_25040_energy.nxs \
+    --output gd_ta_regions.npz --plot gd_ta_regions.png
+```
+
+The runs may also be arrays in an `.npz` file (`--sample-key`,
+`--empty-key`). The transmissions are divided by the exposure of the
+sample run relative to the empty run, which is the ratio of their
+`good_frames` logs; give `--exposure` when the runs come from `.npz` files
+or the frames are not logged. The In-Au holes sample run, for example, has
+half the frames of its empty run. The steps are:
+
+1. The beam is found from the empty run alone; pixels outside it are dark.
+   Its dim edge (less than a fifth of the typical flux,
+   `--penumbra-fraction`), where background is a large share of the
+   counts, is set aside as a boundary. Do not raise this much: in the
+   In-Au holes data the only open beam lies between a fifth and a half of
+   the typical flux.
+2. Every pixel is compared with the average transmission, using the
+   binomial noise of its sample counts out of its total counts, so pure
+   noise has unit variance whatever the flux.
+3. Blocks of 3x3 pixels are decomposed with an SVD, and the spectral
+   directions with an eigenvalue above the largest that noise can give
+   (the Marchenko-Pastur edge) are kept. Their number comes from the data.
+4. Each pixel is projected onto those directions, the score maps are
+   smoothed, and the scores are clustered with a Gaussian mixture.
+5. Regions whose summed spectra are statistically the same, or are the
+   same material at another thickness (`T_a = T_b ** k`), are merged.
+   The thickness test also allows one region a little more background
+   (`(T_b ** k + beta * T_open) / (1 + beta)`, with `beta` up to
+   `--max-background`, 0.15). The rim of a foil picks up a long-range blur
+   of the nearby open beam, which fills in the black resonances where the
+   flux is low; without this a foil splits into a core and a rim. The same
+   model describes a foil with fine holes, so the two allowances together
+   are also the limit below which a mix counts as the same section: on
+   synthetic data a mix of material A with 10 % of material B is already a
+   section of its own, but A with open beam needs about 30 % (10 % with
+   either allowance turned off).
+   Regions whose spectra are a mix of two others *and* that are thin
+   strips between those two, such as the blurred edge of a foil, are
+   labelled boundaries and left out. The spatial test matters: a thin
+   layer of a weak absorber also looks like a mix spectrally.
+6. Each region is eroded by a pixel, and the counts of each run are summed
+   and divided. A region with no resonance dips (no bin more than 5
+   standard deviations below a running median of its spectrum) is flagged
+   `open_beam`: open beam, or an even absorber such as a holder. Bumps are
+   ignored, because open beam next to a foil picks up the neutrons the foil
+   scatters at its resonances. These regions have nothing to identify, and
+   `classify_sections.py` skips them.
+7. Every pixel is mapped to the sections at full resolution (see below).
+
+### Sections, not pure materials
+
+A section is any area whose summed spectrum is distinct, whatever it is
+made of: a foil, a foil with fine holes in it, or an alloy whose parts also
+appear on their own. A region whose spectrum happens to be a mix of other
+regions is kept, and only reported (`mixture_of_region`, and a line such
+as `region 1 looks like 0.91 x region 0 + 0.09 x region 2`). Whether a
+mix is distinct is decided by the statistics of the merge test, so a small
+share of a second component is merged and a larger one is not, at a share
+that falls as the counts grow.
+
+### Section maps at full resolution
+
+The regions are found from smoothed scores, so they are a few pixels
+narrower than the sections, and features of a few pixels, such as the
+holes in the In-Au foils, are lost in the boundaries. The detector itself
+blurs much less: across the edge of a foil the material changes within
+about 0.8 pixels (one standard deviation).
+
+So once the regions are known, every pixel is compared with each
+section's summed spectrum and with a mix `f T_j + (1 - f) T_k` of each
+pair (a pixel on an edge sees both). A mix is chosen only if it fits
+better by more than `--mix-penalty` (9) in chi-squared; otherwise the
+single section wins. That preference is what keeps a section that is
+itself a mix whole: its pixels fit it and the pair equally well. The price
+is that a blurred edge between those two others can pick up a line of that
+section (seen in the gold run, where a small corner region that mixes
+three others appears along one edge). The summed spectra are nearly free
+of noise and there is no smoothing, so the map is as sharp as the
+detector.
+
+Sections that a single pixel cannot tell apart, less than
+`--min-pixel-separation` (10) standard deviations apart with typical
+counts, are fitted as one spectrum, and their pixels are then given back
+to whichever of them is nearest in the region labels. The rim and core of
+the In foil differ when hundreds of pixels are summed but by only 4.6
+standard deviations in one pixel, so they share a fraction map but are
+still separate sections in the map.
+
+The section map labels each pixel with the section that covers at least
+`--section-threshold` (0.75) of it, wherever the pixel is: separate
+pieces of the same section, such as a hole and the open beam beside the
+foil, get the same label. Pixels with no dominant section are mixed. In
+the In-Au holes data the three largest holes in each foil stand out in
+the fraction maps, with peak open-beam shares of about 0.25, 0.7 and 1; the
+two smallest reach less than 0.1. `--no-pixel-map` turns this step off.
+
+Each pixel's broadband level is kept as part of its spectrum. For the
+Gd-Ta foils that level, the 1/v absorption of Gd, is the strongest
+difference in the image: with it the Gd stands at ten times the noise in
+single pixels, and without it the Gd sits at the noise edge. Use
+`--pixel-scale` to divide it out only if the beam profile changed between
+the two runs. NMF on the whole normalised image struggled because the
+noisy dark pixels dominate a squared-error loss.
+
+The output holds `spectra_samples` and `x_bins`, so it can be passed
+straight to `fit_abundances --input`, along with `spectra_uncertainties`,
+the summed `sample_counts` and `empty_counts`, the `labels` image (`-1`
+dark, `-2` boundary), the eroded `cores` that were summed, and an
+`open_beam` flag for each region. It also holds `sections` (the region
+that names each fitted spectrum), `section_of_region`, `mixture_of_region`
+(each region's weights as a mix of the others, zero if it is not one) and,
+from the pixel map, `fractions` and `fraction_uncertainties` (rows, cols,
+sections), `pixel_chi2` and the full-resolution `section_labels`.
+
 ## Identifying samples with a dictionary
 
 Rather than classifying a spectrum with a neural network, the contents of a
@@ -1315,6 +1440,124 @@ from train_cnn import load_model, predict
 model, classes = load_model("cnn.pt")
 predictions, probabilities = predict(model, spectra, classes)
 ```
+
+Elements with no measured standard can be added to the training set with
+`--unmeasured`. Their spectra come from the ENDF cross-sections alone,
+with the median brightness of the measured elements (the level is divided
+out before the network sees a spectrum, so only the noise depends on it):
+
+```bash
+pixi run -e ml python train_cnn.py \
+    --dictionary dictionary_all_elements.npz --unmeasured Gd Ta --model cnn.pt
+```
+
+They cannot be scored, because there is nothing measured to test them on,
+and adding them made the network less sure of the weak absorbers: its
+accuracy on the seven standards fell from 0.857 to 0.714 (Cu, Fe, Nb and
+Zn are confused with each other), while the linear baseline stayed at
+0.952.
+
+#### A yes/no per element (multi-label)
+
+With `--max-elements 2` (or `--multilabel`) the network has one sigmoid
+output per element, trained with binary cross-entropy, so the output
+layer stays the same size however many combinations are trained on. Every
+combination of up to that many elements gets `--n-samples` spectra. A
+spectrum is called every element above `--threshold` (0.5), e.g.
+`Gd+Ta`, or `none`:
+
+```bash
+pixi run -e ml python train_cnn.py --dictionary dictionary_all_elements.npz \
+    --unmeasured Gd Ta --max-elements 2 --model cnn_multi.pt
+```
+
+Two things make the multi-label training set work:
+
+- **Each element has its own density range.** One range in atoms per barn
+  for every element cannot work: Au is visible from 5e-7 and black well
+  before 1e-2, while Fe only shows from about 0.16. Each element draws its
+  density log-uniformly over the range in which it can be seen
+  (`SyntheticGenerator.visible_density_range`), from the density where its
+  shape is 5σ from flat with the most counts, up to 1e4 times that, a
+  median transmission of 5 % or `--max-density` (0.3 atoms per barn,
+  about 3.5 cm of Fe), whichever comes first.
+- **An element is labelled only when it is detectable.** Its own part of
+  the spectrum must be `--detect-sigma` (5) from flat at that spectrum's
+  counts, with the noise set by the whole sample
+  (`SyntheticGenerator.significance`). The level is removed first, as the
+  network removes it, so flat absorption counts for nothing. The outputs
+  therefore mean "detectably present". About 9 % of the training spectra
+  show nothing and are labelled `none`.
+
+**The "Fe" standard is a test of Mn.** ENDF Fe has no resonances between
+1 and 500 eV: its cross-section is a smooth 0.7 to 0.9 barns, and its
+first large resonance is at 1.15 keV. The only dip in `Fe/Fe_7f` is at
+about 341 eV. That is the single large Mn resonance in this window. A fit
+of ENDF Fe+Mn puts it at about 1.5e-5 atoms per barn of Mn, roughly
+0.01 to 0.02 % of the atoms, which is typical of commercial iron. The
+standard also has a slow wave of about ±0.5 % and a rise above 100 eV
+that neither model explains. It is therefore listed in `TEST_ONLY` as a
+test of Mn, Mn is trained from ENDF alone, and the spectrum is kept out
+of the synthesis (`from_dictionary(exclude=...)`), so it gives no
+brightness, no correction and no template. Fe is no longer a class.
+
+**The count range.** The measured standards have up to about 70000
+counts per bin. The sections of a segmentation are sums over hundreds of
+pixels, so they have more still. The default count range stops at 30000.
+The top of the range also sets the faintest density an element is
+trained at, and the Mn in the standard is only 9.6σ even at 30000
+counts. `--count-range 300 300000` covers both.
+
+A standard scores only if its element is the only one called. Mean of
+three seeds:
+
+| training set | CNN | one-vs-rest linear model |
+| --- | --- | --- |
+| one density range, every element labelled (Fe standard as Fe) | 0.429 | 0.571 |
+| visible ranges, detectable labels (Fe standard as Fe) | 0.571 | 0.810 |
+| as above, the Fe standard as Mn, test only | 0.524 | 0.762 |
+| as above, `--count-range 300 300000` | 0.714 | 0.714 |
+
+With the wider count range:
+
+- **CNN:** gets Ag, Au, In and Zn on every seed, and Cu or Nb on each.
+- **Mn standard:** the CNN gives it at most Mn 0.37 (on one seed it calls
+  it Gd), and the linear model calls it Mn on one seed of three. The
+  standard's slow wave is larger than its Mn dip (6.6 % peak to peak
+  against 5.2 %), and nothing like it is in the training set.
+
+On the sections (the last network):
+
+- **In-Au and gold:** the Au and In sections are right.
+- **Gold corner:** called `Au+In`, which matches the segmentation finding
+  it is a mix of the Au and In sections.
+- **Holder strip:** called **Mn (0.82)**. Its dip near 340 eV is the Mn
+  resonance, so the holder is probably iron or steel.
+- **Gd-Ta:** every section is Ta. Gd reaches 0.36 in the Gd section,
+  below the threshold and far below 0.5 on a retrain (0.10 to 0.43
+  across runs). Au sits at about 0.4 in every Gd-Ta section, which is a
+  false positive.
+- **Elements that are absent:** their outputs are mostly below 0.2.
+  Before the visible ranges and detectable labels they were about 0.22,
+  the share of the training set that held them.
+
+#### Classifying the sections of a segmentation
+
+`classify_sections.py` passes each section found by the segmentation to a
+trained network, and skips the sections flagged `open_beam`:
+
+```bash
+pixi run -e ml python classify_sections.py \
+    --segmentation regions.npz --model cnn.pt --output classes.json
+```
+
+On the example runs, with Gd and Ta in the training set, the Au and In
+sections of the In-Au and gold runs are identified correctly (0.94 to
+1.00), and every section of the Gd-Ta foils is Ta (0.90 to 0.97). The Gd
+section also has the Gd resonances at about 2.7 eV, but on top of the Ta,
+and the network gives one label only, so it says Ta. The holder strip of
+the gold run, whose only dip is near 340 eV (perhaps the 337 eV resonance
+of Mn), is given to Fe with a low probability (0.38).
 
 The checkpoint holds the weights, the class names, the pooling size and the
 feature normalisation, so the network can be rebuilt exactly. The

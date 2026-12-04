@@ -138,6 +138,19 @@ class SyntheticGeneratorTests(unittest.TestCase):
         self.assertIn("Au", self.generator.brightness)
         self.assertAlmostEqual(self.generator.brightness["Ag"], 1.0, places=6)
 
+    def test_an_element_with_no_standard_can_be_added(self):
+        generator = SyntheticGenerator.from_dictionary(
+            self.dictionary_path, unmeasured=["In"]
+        )
+        self.assertAlmostEqual(
+            generator.brightness["In"],
+            float(np.median([self.generator.brightness[s] for s in ("Ag", "Au")])),
+        )
+        result = generator.generate("In", n_samples=3, seed=0)
+        self.assertEqual(result.spectra.shape, (3, generator.centres.size))
+        with self.assertRaises(ValueError):
+            self.generator.generate("In", n_samples=1)
+
     def test_the_background_is_not_an_element(self):
         self.assertNotIn("background", self.generator.brightness)
 
@@ -446,6 +459,92 @@ class NoiseModelTests(unittest.TestCase):
     def test_a_bad_open_beam_ratio_raises(self):
         with self.assertRaises(ValueError):
             SynthesisConfig(open_beam_ratio=0.0).validate()
+
+
+class ExcludeTests(unittest.TestCase):
+    """Tests for keeping a measured spectrum out of the synthesis."""
+
+    def test_an_excluded_entry_gives_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dictionary.npz"
+            _make_dictionary(path)
+            generator = SyntheticGenerator.from_dictionary(path, exclude=["Ag/Ag"])
+        self.assertNotIn("Ag", generator.brightness)
+        self.assertNotIn("Ag", generator.measured)
+        self.assertIn("Au", generator.brightness)
+        with self.assertRaises(ValueError):
+            generator.generate("Ag", n_samples=1)
+
+    def test_an_excluded_element_can_come_back_from_endf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dictionary.npz"
+            _make_dictionary(path)
+            generator = SyntheticGenerator.from_dictionary(
+                path, exclude=["Ag/Ag"], unmeasured=["Ag"]
+            )
+        self.assertNotIn("Ag", generator.measured)
+        self.assertEqual(generator.brightness["Ag"], generator.brightness["Au"])
+
+
+class VisibilityTests(unittest.TestCase):
+    """Tests for how visible an element is in a measurement."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        path = Path(cls._tmp.name) / "dictionary.npz"
+        _make_dictionary(path)
+        cls.generator = SyntheticGenerator.from_dictionary(path)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_a_flat_absorber_is_not_visible(self):
+        flat = np.full(self.generator.centres.shape, 0.3)
+        self.assertAlmostEqual(self.generator.significance(flat, 1000.0), 0.0)
+
+    def test_the_significance_grows_as_the_root_of_the_counts(self):
+        t = self.generator.transmission(["Ag"], [1.0e-4])
+        few = self.generator.significance(t, 100.0)
+        many = self.generator.significance(t, 10000.0)
+        self.assertAlmostEqual(many / few, 10.0, places=6)
+
+    def test_the_significance_grows_with_the_density(self):
+        t = self.generator.transmission(["Ag"], np.array([[1.0e-6], [1.0e-4]]))
+        z = self.generator.significance(t, 1000.0)
+        self.assertEqual(z.shape, (2,))
+        self.assertGreater(z[1], 10.0 * z[0])
+
+    def test_a_dark_sample_makes_a_part_harder_to_see(self):
+        own = self.generator.transmission(["Ag"], [1.0e-4])
+        alone = self.generator.significance(own, 1000.0)
+        behind = self.generator.significance(own, 1000.0, total=0.1 * own)
+        self.assertLess(behind, alone)
+
+    def test_the_visible_range_starts_where_the_element_is_seen(self):
+        low, high = self.generator.visible_density_range("Ag", sigma=5.0)
+        self.assertLess(low, high)
+        counts = self.generator.config.count_range[1]
+        seen = self.generator.significance(
+            self.generator.transmission(["Ag"], [low]), counts
+        )
+        unseen = self.generator.significance(
+            self.generator.transmission(["Ag"], [low / 2.0]), counts
+        )
+        self.assertGreaterEqual(seen, 5.0)
+        self.assertLess(unseen, 5.0)
+
+    def test_the_visible_range_is_capped(self):
+        low, high = self.generator.visible_density_range(
+            "Ag", max_span=100.0, max_density=1.0
+        )
+        self.assertLessEqual(high, 100.0 * low * (1.0 + 1.0e-9))
+        _, high = self.generator.visible_density_range("Ag", max_density=1.0e-3)
+        self.assertLessEqual(high, 1.0e-3 * (1.0 + 1.0e-9))
+
+    def test_an_element_that_is_never_seen_has_no_range(self):
+        self.assertIsNone(self.generator.visible_density_range("Ag", sigma=1.0e9))
 
 
 class CommandLineTests(unittest.TestCase):

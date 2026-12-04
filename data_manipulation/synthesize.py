@@ -356,6 +356,8 @@ class SyntheticGenerator:
         config: SynthesisConfig | None = None,
         symbols: Sequence[str] | None = None,
         flux: str | Path | None = DEFAULT_FLUX_PATH,
+        unmeasured: Sequence[str] = (),
+        exclude: Sequence[str] = (),
     ) -> SyntheticGenerator:
         """Build a generator from a dictionary of measured spectra.
 
@@ -368,6 +370,15 @@ class SyntheticGenerator:
                 it is not given.
             symbols: The elements to make templates for. The default is
                 every element in the dictionary that is not a background.
+            unmeasured: Elements with no measured standard to add, made
+                from the ENDF cross-sections alone. Their brightness is the
+                median of the measured elements' (only the noise depends
+                on it, since a classifier divides the level out), and they
+                get no correction for the gaps in the ENDF data.
+            exclude: Names of dictionary entries to leave out, e.g.
+                ``'Fe/Fe_7f'``. They give no brightness, no correction and
+                no template, so a measurement kept only for testing cannot
+                leak into the synthetic data.
             flux: The ``.npz`` file of the empty-beam run that gives the
                 shape of the flux, see :func:`load_flux`. ``None`` makes
                 the flux flat, so that every bin has the same number of
@@ -389,8 +400,9 @@ class SyntheticGenerator:
         brightness: dict[str, float] = {}
         measured: dict[str, np.ndarray] = {}
         wanted: list[str] = []
+        excluded = set(exclude)
         for entry in dictionary.entries:
-            if entry.is_background:
+            if entry.is_background or entry.name in excluded:
                 continue
             symbol = _entry_symbol(entry)
             if symbol is None:
@@ -402,6 +414,12 @@ class SyntheticGenerator:
 
         if symbols is not None:
             wanted = [symbol for symbol in symbols if symbol in brightness]
+        extra = [symbol for symbol in unmeasured if symbol not in brightness]
+        if extra:
+            typical = float(np.median(list(brightness.values()))) if brightness else 1.0
+            for symbol in extra:
+                brightness[symbol] = typical
+            wanted += extra
         if not wanted:
             raise ValueError(
                 f"The dictionary '{path}' holds no element to generate spectra for."
@@ -534,6 +552,107 @@ class SyntheticGenerator:
             # not allowed to make a sample transmit more than nothing
             result = np.minimum(result * np.exp(-extra), 1.0)
         return result[0] if single else result
+
+    def significance(
+        self,
+        transmission: np.ndarray,
+        counts: float | np.ndarray,
+        total: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """How far the shape of a transmission is from flat, in noise units.
+
+        The level is removed first, as the classifier removes it, so a
+        flat absorption counts for nothing. What is left is compared with
+        the noise of a measurement with ``counts`` counts per bin (at the
+        median of the flux), with the empty-beam noise included:
+
+        .. math::
+
+            z = \\sqrt{\\sum_E (\\ln T(E) - c)^2 / \\mathrm{var}(\\ln T(E))}
+
+        where ``c`` is the weighted mean of :math:`\\ln T`. It is the
+        significance of the whole shape, so broad features count as well
+        as sharp dips.
+
+        Args:
+            transmission: The transmission whose shape is wanted, one
+                spectrum or one row per spectrum.
+            counts: The counts per bin of each spectrum.
+            total: The transmission of the whole sample, which sets the
+                noise. It is ``transmission`` when not given; give it
+                when ``transmission`` is one element of a mixture.
+
+        Returns:
+            The significance of each spectrum, or a float for one.
+        """
+        single = np.ndim(transmission) == 1
+        transmission = np.atleast_2d(np.asarray(transmission, dtype=float))
+        total = transmission if total is None else np.atleast_2d(total)
+        counts = np.atleast_1d(np.asarray(counts, dtype=float))[:, None]
+        ratio = self.config.open_beam_ratio
+        flux = np.clip(self.flux, 1.0e-12, None)[None, :]
+        variance = (
+            1.0 / np.clip(total, 1.0e-6, None) + (1.0 / ratio if ratio else 0.0)
+        ) / (counts * flux)
+        weight = 1.0 / variance
+        shape = np.log(np.clip(transmission, 1.0e-12, None))
+        shape = shape - np.sum(weight * shape, axis=1, keepdims=True) / np.sum(
+            weight, axis=1, keepdims=True
+        )
+        result = np.sqrt(np.sum(weight * shape**2, axis=1))
+        return float(result[0]) if single else result
+
+    def visible_density_range(
+        self,
+        symbol: str,
+        *,
+        sigma: float = 5.0,
+        min_transmission: float = 0.05,
+        max_span: float = 1.0e4,
+        max_density: float = 0.3,
+    ) -> tuple[float, float] | None:
+        """The areal densities at which an element can be seen at all.
+
+        The low end is the thinnest sample whose shape is ``sigma`` from
+        flat with the most counts of the configuration. The high end is
+        the thickest sample that still lets ``min_transmission`` of the
+        beam through (the median over the spectrum), at most
+        ``max_span`` times the low end and at most ``max_density``. A
+        strong absorber such as Au is seen at 1e-6 atoms per barn, but Fe
+        needs about 0.16, so one range for every element leaves the weak
+        absorbers invisible.
+
+        ``max_density`` is needed because the modelled cross-sections
+        leave out much of the smooth scattering, so the transmission
+        limit alone would allow tens of centimetres of iron. 0.3 atoms
+        per barn is about 3.5 cm of Fe or 5 cm of Ag.
+
+        Args:
+            symbol: The element.
+            sigma: The significance the thinnest sample must reach.
+            min_transmission: The median transmission of the thickest
+                sample.
+            max_span: The largest ratio of the high end to the low end.
+            max_density: The thickest sample, in atoms per barn.
+
+        Returns:
+            The low and high ends in atoms per barn, or ``None`` when the
+            element cannot be seen before the sample is too thick.
+        """
+        densities = np.logspace(-9.0, np.log10(max_density), 101)
+        transmission = self.transmission([symbol], densities[:, None])
+        counts = self.config.count_range[1]
+        visible = self.significance(transmission, counts) >= sigma
+        open_enough = np.median(transmission, axis=1) >= min_transmission
+        usable = visible & open_enough
+        if not usable.any():
+            return None
+        low = float(densities[np.argmax(usable)])
+        high = float(densities[open_enough][-1])
+        high = min(high, low * max_span, max_density)
+        if high <= low:
+            return None
+        return low, high
 
     def _template(self, symbol: str):
         """The template of an element or of an isotope.

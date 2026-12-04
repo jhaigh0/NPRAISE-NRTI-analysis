@@ -36,6 +36,7 @@ from data_manipulation.synthesize import SynthesisConfig, SyntheticGenerator
 
 __all__ = [
     "build_dataset",
+    "build_mixture_dataset",
     "build_model",
     "load_model",
     "main",
@@ -44,15 +45,24 @@ __all__ = [
     "train",
 ]
 
-# The measured standard of each element, in the dictionary.
+# The measured standard of each element, in the dictionary. Each one sets
+# the brightness of its element's synthetic spectra and is in the test set.
 STANDARD_OF = {
     "Ag": "Ag/Ag",
     "Au": "Au/Au_1foil",
     "Cu": "Cu/Cu",
-    "Fe": "Fe/Fe_7f",
     "In": "In/In",
     "Nb": "Nb/Nb_disk_right",
     "Zn": "Zn/Zn",
+}
+
+# Measured spectra that are only tested on, labelled by what they show
+# rather than by what they were sold as. Fe has no resonances between 1
+# and 500 eV, so the only dip of the Fe standard is the 341 eV resonance
+# of the Mn in it, and it is a test of Mn. Its element is trained from the
+# ENDF data alone, and the spectrum is kept out of the synthesis entirely.
+TEST_ONLY = {
+    "Mn": "Fe/Fe_7f",
 }
 
 
@@ -86,6 +96,99 @@ def build_dataset(
     return np.vstack(spectra), np.asarray(labels)
 
 
+def build_mixture_dataset(
+    generator: SyntheticGenerator,
+    symbols: Sequence[str],
+    *,
+    n_samples: int = 50,
+    max_elements: int = 2,
+    detect_sigma: float = 5.0,
+    max_density: float = 0.3,
+    seed: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build a synthetic training set of single elements and mixtures.
+
+    Every combination of up to ``max_elements`` elements gets
+    ``n_samples`` spectra, so the output layer stays one yes/no per
+    element however many combinations there are.
+
+    Each element of a spectrum draws its own areal density, log-uniformly
+    over the range in which it can be seen at all
+    (:meth:`SyntheticGenerator.visible_density_range`). One range for
+    every element would leave the weak absorbers (Cu, Fe, Nb, Zn) flat:
+    Fe only shows from about 0.16 atoms per barn, where Au is black.
+
+    An element is labelled present only when its own part of the
+    spectrum is ``detect_sigma`` from flat at that spectrum's counts
+    (:meth:`SyntheticGenerator.significance`), so the outputs mean
+    "detectably present". Labelling an element that cannot be seen
+    teaches the network to hedge. A spectrum in which nothing can be
+    seen has no label, which is the answer ``none``.
+
+    Args:
+        generator: The generator the spectra come from.
+        symbols: The elements to generate spectra for.
+        n_samples: How many spectra to generate for each combination.
+        max_elements: The most elements in one spectrum.
+        detect_sigma: The significance at which an element counts as
+            present.
+        max_density: The thickest sample of any element, in atoms per
+            barn.
+        seed: The seed of the random number generator.
+
+    Returns:
+        The spectra, and one row per spectrum of 0/1 targets, one column
+        per element of ``symbols``.
+
+    Raises:
+        ValueError: If ``max_elements`` is below 1, ``detect_sigma`` is
+            not positive, or an element cannot be seen at any density.
+    """
+    import itertools
+
+    if max_elements < 1:
+        raise ValueError(f"max_elements must be at least 1, but it is {max_elements}.")
+    if detect_sigma <= 0.0:
+        raise ValueError(f"detect_sigma must be positive, but it is {detect_sigma}.")
+
+    ranges = {}
+    for symbol in symbols:
+        found = generator.visible_density_range(
+            symbol, sigma=detect_sigma, max_density=max_density
+        )
+        if found is None:
+            raise ValueError(
+                f"'{symbol}' cannot be seen at {detect_sigma} sigma below "
+                f"{max_density} atoms per barn, so it cannot be trained on."
+            )
+        ranges[symbol] = np.log(found)
+
+    rng = np.random.default_rng(seed)
+    spectra: list[np.ndarray] = []
+    targets: list[np.ndarray] = []
+    for size in range(1, min(max_elements, len(symbols)) + 1):
+        for combination in itertools.combinations(range(len(symbols)), size):
+            names = [symbols[i] for i in combination]
+            for _ in range(n_samples):
+                densities = np.exp([rng.uniform(*ranges[name]) for name in names])
+                result = generator.generate_mixture(
+                    names,
+                    densities,
+                    n_samples=1,
+                    seed=int(rng.integers(2**31)),
+                    density=float(densities.sum()),
+                )
+                total = generator.transmission(names, densities)
+                target = np.zeros(len(symbols))
+                for index, name, density in zip(combination, names, densities):
+                    own = generator.transmission([name], [density])
+                    z = generator.significance(own, result.counts[0], total)
+                    target[index] = float(z >= detect_sigma)
+                spectra.append(result.spectra)
+                targets.append(target)
+    return np.vstack(spectra), np.vstack(targets)
+
+
 def _features(spectra: np.ndarray) -> np.ndarray:
     """The features of the spectra.
 
@@ -104,7 +207,9 @@ def _features(spectra: np.ndarray) -> np.ndarray:
     return spectra / np.median(spectra, axis=1, keepdims=True)
 
 
-def build_model(n_classes: int, n_features: int, pool: int = 64):
+def build_model(
+    n_classes: int, n_features: int, pool: int = 64, multilabel: bool = False
+):
     """Build the network.
 
     The network is three convolutional blocks followed by an average
@@ -120,6 +225,10 @@ def build_model(n_classes: int, n_features: int, pool: int = 64):
         n_classes: How many elements there are.
         n_features: How many bins each spectrum has.
         pool: How many bins the pooling leaves.
+        multilabel: Whether each output is an independent yes/no for
+            its element (a sigmoid) rather than one of a set of
+            exclusive classes (a softmax). The layers are the same; the
+            flag decides how the outputs are trained and read.
 
     Returns:
         The network, ready to be trained.
@@ -183,7 +292,9 @@ def build_model(n_classes: int, n_features: int, pool: int = 64):
             x = self.pool(x)
             return self.head(x)
 
-    return SpectrumCNN()
+    model = SpectrumCNN()
+    model.multilabel = bool(multilabel)
+    return model
 
 
 def train(
@@ -199,12 +310,22 @@ def train(
     weight_decay: float = 1.0e-2,
     pool: int = 64,
     verbose: bool = True,
+    classes: Sequence[str] | None = None,
+    threshold: float = 0.5,
 ) -> tuple[object, list[float]]:
     """Train the network and test it on the measured standards.
 
+    With a 1D array of labels the network picks one element per spectrum
+    (softmax and cross-entropy). With a 2D array of 0/1 targets, one
+    column per element of ``classes``, it says yes or no to each element
+    (sigmoid and binary cross-entropy), so a spectrum can hold several
+    elements or none of them. A standard then counts as right only when
+    its element is the only one above ``threshold``.
+
     Args:
         train_spectra: The synthetic training spectra.
-        train_labels: The label of each training spectrum.
+        train_labels: The label of each training spectrum, or a 0/1 row
+            of targets per spectrum for the multi-label network.
         test_spectra: The measured standards.
         test_labels: The label of each measured standard.
         epochs: How many times to go through the training set.
@@ -216,9 +337,17 @@ def train(
             the network overfits them without it.
         pool: How many bins the pooling leaves.
         verbose: Whether to print the progress.
+        classes: The element of each column of the targets. Needed for
+            the multi-label network only.
+        threshold: The probability above which the multi-label network
+            calls an element present.
 
     Returns:
         The trained network and the accuracy after each epoch.
+
+    Raises:
+        ValueError: If the targets are 2D but ``classes`` does not match
+            their columns.
     """
     import torch
     from torch import nn
@@ -226,25 +355,41 @@ def train(
     torch.manual_seed(seed)
     np.random.seed(seed)
 
-    classes = sorted(set(train_labels))
+    train_labels = np.asarray(train_labels)
+    multilabel = train_labels.ndim == 2
+    if multilabel:
+        if classes is None or len(classes) != train_labels.shape[1]:
+            raise ValueError("The multi-label targets need one class per column.")
+        classes = list(classes)
+    else:
+        classes = sorted(set(train_labels))
     index = {name: position for position, name in enumerate(classes)}
 
     x_train = torch.tensor(_features(train_spectra), dtype=torch.float32)
-    y_train = torch.tensor([index[label] for label in train_labels], dtype=torch.long)
     x_test = torch.tensor(_features(test_spectra), dtype=torch.float32)
     y_test = torch.tensor([index[label] for label in test_labels], dtype=torch.long)
+    if multilabel:
+        y_train = torch.tensor(train_labels, dtype=torch.float32)
+        # the standard holds its own element and nothing else
+        test_targets = torch.nn.functional.one_hot(y_test, len(classes)).bool()
+    else:
+        y_train = torch.tensor(
+            [index[label] for label in train_labels], dtype=torch.long
+        )
 
     # the features are standardised, so that the network does not have
     # to learn the scale of each bin
     mean = x_train.mean(dim=0)
     scale = x_train.std(dim=0) + 1.0e-8
 
-    model = build_model(len(classes), x_train.shape[1], pool=pool)
+    model = build_model(
+        len(classes), x_train.shape[1], pool=pool, multilabel=multilabel
+    )
     model.set_normalisation(mean, scale)
     optimiser = torch.optim.Adam(
         model.parameters(), lr=learning_rate, weight_decay=weight_decay
     )
-    loss_function = nn.CrossEntropyLoss()
+    loss_function = nn.BCEWithLogitsLoss() if multilabel else nn.CrossEntropyLoss()
 
     generator = torch.Generator().manual_seed(seed)
     loader = torch.utils.data.DataLoader(
@@ -265,8 +410,13 @@ def train(
 
         model.eval()
         with torch.no_grad():
-            predictions = model(x_test).argmax(dim=1)
-            accuracy = float((predictions == y_test).float().mean())
+            outputs = model(x_test)
+            if multilabel:
+                present = torch.sigmoid(outputs) > threshold
+                right = (present == test_targets).all(dim=1)
+            else:
+                right = outputs.argmax(dim=1) == y_test
+            accuracy = float(right.float().mean())
         history.append(accuracy)
         if verbose and (epoch + 1) % 10 == 0:
             print(f"  the epoch {epoch + 1:3d}: the accuracy {accuracy:.3f}")
@@ -308,6 +458,7 @@ def save_model(
         "classes": [str(name) for name in classes],
         "pool": int(model.pool.output_size),
         "n_features": int(model.mean.shape[-1]),
+        "multilabel": bool(getattr(model, "multilabel", False)),
         "metadata": dict(metadata or {}),
     }
     torch.save(checkpoint, path)
@@ -330,20 +481,30 @@ def load_model(path: str | Path):
         len(checkpoint["classes"]),
         checkpoint["n_features"],
         pool=checkpoint["pool"],
+        multilabel=checkpoint.get("multilabel", False),
     )
     model.load_state_dict(checkpoint["state_dict"])
     model.eval()
     return model, list(checkpoint["classes"])
 
 
-def predict(model, spectra: np.ndarray, classes: Sequence[str]):
+def predict(
+    model, spectra: np.ndarray, classes: Sequence[str], threshold: float = 0.5
+):
     """Predict the element of each spectrum.
+
+    For a multi-label network each probability is that element's own
+    yes/no, so they do not sum to one. The prediction is then every
+    element above ``threshold``, joined with ``+`` (e.g. ``'Gd+Ta'``),
+    or ``'none'`` when no element is.
 
     Args:
         model: The trained network.
         spectra: The spectra, one row per spectrum.
         classes: The names of the classes, in the order the network
             outputs them.
+        threshold: The probability above which a multi-label network
+            calls an element present.
 
     Returns:
         The predicted label of each spectrum and the probability of
@@ -354,8 +515,17 @@ def predict(model, spectra: np.ndarray, classes: Sequence[str]):
     model.eval()
     with torch.no_grad():
         logits = model(torch.tensor(_features(spectra), dtype=torch.float32))
-        probabilities = torch.softmax(logits, dim=1).numpy()
-    predictions = [classes[int(index)] for index in probabilities.argmax(axis=1)]
+        if getattr(model, "multilabel", False):
+            probabilities = torch.sigmoid(logits).numpy()
+        else:
+            probabilities = torch.softmax(logits, dim=1).numpy()
+    if getattr(model, "multilabel", False):
+        predictions = [
+            "+".join(classes[i] for i in np.flatnonzero(row > threshold)) or "none"
+            for row in probabilities
+        ]
+    else:
+        predictions = [classes[int(index)] for index in probabilities.argmax(axis=1)]
     return predictions, probabilities
 
 
@@ -364,6 +534,7 @@ def linear_baseline(
     train_labels: np.ndarray,
     test_spectra: np.ndarray,
     test_labels: np.ndarray,
+    classes: Sequence[str] | None = None,
 ) -> tuple[float, list[str]]:
     """Fit a logistic regression on the same synthetic data.
 
@@ -371,22 +542,43 @@ def linear_baseline(
     data it is at least as good as the network, which is worth knowing
     before spending effort on the architecture.
 
+    With 2D 0/1 targets it fits one yes/no regression per element, the
+    linear counterpart of the multi-label network, and scores a standard
+    as right only when its element is the only one predicted.
+
     Args:
         train_spectra: The synthetic training spectra.
-        train_labels: The label of each training spectrum.
+        train_labels: The label of each training spectrum, or a 0/1 row
+            of targets per spectrum.
         test_spectra: The measured standards.
         test_labels: The label of each measured standard.
+        classes: The element of each column of 2D targets.
 
     Returns:
         The accuracy and the prediction for each measured standard.
     """
     from sklearn.linear_model import LogisticRegression
+    from sklearn.multiclass import OneVsRestClassifier
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
 
-    model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=5000))
-    model.fit(_features(train_spectra), train_labels)
-    predictions = model.predict(_features(test_spectra))
+    train_labels = np.asarray(train_labels)
+    if train_labels.ndim == 2:
+        model = make_pipeline(
+            StandardScaler(), OneVsRestClassifier(LogisticRegression(max_iter=5000))
+        )
+        model.fit(_features(train_spectra), train_labels.astype(int))
+        present = model.predict(_features(test_spectra))
+        predictions = np.asarray(
+            [
+                "+".join(classes[i] for i in np.flatnonzero(row)) or "none"
+                for row in present
+            ]
+        )
+    else:
+        model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=5000))
+        model.fit(_features(train_spectra), train_labels)
+        predictions = model.predict(_features(test_spectra))
     accuracy = float(np.mean(predictions == test_labels))
     return accuracy, [str(value) for value in predictions]
 
@@ -455,12 +647,79 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--unmeasured",
+        nargs="*",
+        default=[],
+        help=(
+            "Elements with no measured standard to train on as well, from "
+            "the ENDF cross-sections alone (e.g. Gd Ta). They cannot be "
+            "scored, because there is nothing measured to test them on."
+        ),
+    )
+    parser.add_argument(
         "--pool",
         type=int,
         default=64,
         help="How many bins the pooling of the network leaves.",
     )
+    parser.add_argument(
+        "--multilabel",
+        action="store_true",
+        help=(
+            "Train one yes/no output per element instead of one choice "
+            "among them, so a spectrum can hold several elements, or none "
+            "of those trained on. Implied by --max-elements above 1."
+        ),
+    )
+    parser.add_argument(
+        "--max-elements",
+        type=int,
+        default=1,
+        help=(
+            "The most elements mixed in one training spectrum. Every "
+            "combination up to this size gets --n-samples spectra."
+        ),
+    )
+    parser.add_argument(
+        "--detect-sigma",
+        type=float,
+        default=5.0,
+        help=(
+            "Multi-label only: an element of a training spectrum is labelled "
+            "present when its own shape is this many sigma from flat."
+        ),
+    )
+    parser.add_argument(
+        "--max-density",
+        type=float,
+        default=0.3,
+        help="Multi-label only: the thickest sample of any element, in atoms per barn.",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.5,
+        help="The probability above which the multi-label network calls an element present.",
+    )
+    parser.add_argument(
+        "--count-range",
+        type=float,
+        nargs=2,
+        default=None,
+        metavar=("LOW", "HIGH"),
+        help=(
+            "The counts per bin of the synthetic sample runs (default: the "
+            "synthesizer's). The sections of a segmentation are sums over "
+            "many pixels, so they can have far more counts than one standard, "
+            "and the top of the range also sets how faint an element can be "
+            "and still be trained on."
+        ),
+    )
     args = parser.parse_args(argv)
+    multilabel = args.multilabel or args.max_elements > 1
+    config = SynthesisConfig()
+    if args.count_range is not None:
+        config = SynthesisConfig(count_range=tuple(args.count_range))
 
     try:
         dictionary = Dictionary.load(args.dictionary)
@@ -477,17 +736,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
+    test_only = [(label, name) for label, name in TEST_ONLY.items() if name in profiles]
+    unmeasured = list(dict.fromkeys(args.unmeasured + [label for label, _ in test_only]))
+    unmeasured = [s for s in unmeasured if s not in symbols]
     try:
         generator = SyntheticGenerator.from_dictionary(
-            args.dictionary, config=SynthesisConfig()
+            args.dictionary,
+            config=config,
+            unmeasured=unmeasured,
+            exclude=list(TEST_ONLY.values()),
         )
     except (OSError, KeyError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
     print(f"the elements: {', '.join(symbols)}")
-    test_spectra = np.vstack([profiles[STANDARD_OF[s]] for s in symbols])
-    test_labels = np.asarray(symbols)
+    if unmeasured:
+        print(f"the elements with no measured standard: {', '.join(unmeasured)}")
+    for label, name in test_only:
+        print(f"tested only: {name} as {label}")
+    test_spectra = np.vstack(
+        [profiles[STANDARD_OF[s]] for s in symbols]
+        + [profiles[name] for _, name in test_only]
+    )
+    test_labels = np.asarray(symbols + [label for label, _ in test_only])
     print(f"the measured test set: {test_spectra.shape}")
 
     cnn_accuracies: list[float] = []
@@ -497,9 +769,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     classes: list[str] = []
     for trial in range(args.n_seeds):
         seed = args.seed + trial
-        train_spectra, train_labels = build_dataset(
-            generator, symbols, n_samples=args.n_samples, seed=seed
-        )
+        if multilabel:
+            classes = sorted(symbols + unmeasured)
+            try:
+                train_spectra, train_labels = build_mixture_dataset(
+                    generator,
+                    classes,
+                    n_samples=args.n_samples,
+                    max_elements=args.max_elements,
+                    detect_sigma=args.detect_sigma,
+                    max_density=args.max_density,
+                    seed=seed,
+                )
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+            rates = ", ".join(
+                f"{name} {rate:.2f}"
+                for name, rate in zip(classes, train_labels.mean(axis=0))
+            )
+            print(f"the share of training spectra each element is seen in: {rates}")
+            print(
+                "the share in which nothing is seen: "
+                f"{float(np.mean(train_labels.sum(axis=1) == 0)):.2f}"
+            )
+        else:
+            train_spectra, train_labels = build_dataset(
+                generator, symbols + unmeasured, n_samples=args.n_samples, seed=seed
+            )
+            classes = sorted(set(train_labels))
         print(f"\nthe seed {seed}: the synthetic training set {train_spectra.shape}")
 
         model, history = train(
@@ -510,25 +808,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             epochs=args.epochs,
             seed=seed,
             pool=args.pool,
+            classes=classes if multilabel else None,
+            threshold=args.threshold,
         )
         histories.append(history)
 
-        import torch
-
-        model.eval()
-        with torch.no_grad():
-            predictions = model(
-                torch.tensor(_features(test_spectra), dtype=torch.float32)
-            ).argmax(dim=1)
-        classes = sorted(set(train_labels))
-        for label, prediction in zip(test_labels, predictions):
-            name = classes[int(prediction)]
+        predictions, _ = predict(model, test_spectra, classes, args.threshold)
+        for label, name in zip(test_labels, predictions):
             mark = "ok" if name == label else "WRONG"
             print(f"  the CNN: {label:3s} -> {name:3s} {mark}")
         cnn_accuracies.append(history[-1])
 
         baseline, baseline_predictions = linear_baseline(
-            train_spectra, train_labels, test_spectra, test_labels
+            train_spectra,
+            train_labels,
+            test_spectra,
+            test_labels,
+            classes if multilabel else None,
         )
         for label, prediction in zip(test_labels, baseline_predictions):
             mark = "ok" if prediction == label else "WRONG"
@@ -560,6 +856,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "n_samples": args.n_samples,
                 "epochs": args.epochs,
                 "symbols": symbols,
+                "unmeasured": unmeasured,
+                "max_elements": args.max_elements,
+                "detect_sigma": args.detect_sigma,
+                "max_density": args.max_density,
+                "count_range": list(config.count_range),
+                "threshold": args.threshold,
             },
         )
         print(f"wrote {path}")

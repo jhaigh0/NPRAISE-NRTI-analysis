@@ -5,10 +5,14 @@ that has resonance dips is passed to a CNN trained by ``train_cnn.py``.
 Sections flagged ``open_beam`` (no dips: open beam, or an even absorber
 such as a holder) have nothing to identify and are skipped.
 
-The CNN is a closed-set classifier: it always answers with one of the
-elements it was trained on. A section of anything else gets the nearest of
-those, often with a high probability, so check the answer against the
-spectrum.
+A single-label CNN is a closed-set classifier: it always answers with one
+of the elements it was trained on. A section of anything else gets the
+nearest of those, often with a high probability, so check the answer
+against the spectrum.
+
+A multi-label CNN (``train_cnn.py --max-elements 2``) says yes or no to
+each element on its own, so a section can come out as ``Gd+Ta``, or as
+``none`` when no element passes the threshold.
 
 Example::
 
@@ -31,7 +35,13 @@ import numpy as np
 from train_cnn import load_model, predict
 
 
-def classify_sections(path: str | Path, model, classes: Sequence[str], top: int = 3) -> list[dict]:
+def classify_sections(
+    path: str | Path,
+    model,
+    classes: Sequence[str],
+    top: int = 3,
+    threshold: float = 0.5,
+) -> list[dict]:
     """Classify the sections of a saved segmentation.
 
     Args:
@@ -39,6 +49,8 @@ def classify_sections(path: str | Path, model, classes: Sequence[str], top: int 
         model: The trained network.
         classes: The names of its classes.
         top: How many of the most likely elements to report.
+        threshold: The probability above which a multi-label network
+            calls an element present.
 
     Returns:
         One record per section: its region number, pixels, whether it is
@@ -71,7 +83,7 @@ def classify_sections(path: str | Path, model, classes: Sequence[str], top: int 
         # Bins with no counts are NaN; give them the level of the spectrum.
         fill = np.nanmedian(rows, axis=1, keepdims=True)
         rows = np.where(np.isfinite(rows), rows, fill)
-        predictions, probabilities = predict(model, rows, classes)
+        predictions, probabilities = predict(model, rows, classes, threshold)
         for region, name, p in zip(wanted, predictions, probabilities):
             order = np.argsort(p)[::-1][:top]
             records[region]["element"] = name
@@ -90,6 +102,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--model", required=True, type=Path, help="The network from train_cnn.py.")
     parser.add_argument("--output", type=Path, default=None, help="A JSON file of the results.")
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.5,
+        help="The probability above which a multi-label network calls an element present.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -102,7 +120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     results = {}
     for path in args.segmentation:
         try:
-            records = classify_sections(path, model, classes)
+            records = classify_sections(path, model, classes, threshold=args.threshold)
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: could not classify {path}: {exc}", file=sys.stderr)
             return 1
