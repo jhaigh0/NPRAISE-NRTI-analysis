@@ -205,6 +205,17 @@ class MultilabelTests(unittest.TestCase):
         predictions, _ = predict(self.model, spectra, self.classes)
         self.assertEqual(predictions, ["none", "none"])
 
+    def test_each_element_can_have_its_own_threshold(self):
+        last = self.model.head[-1]
+        with torch.no_grad():
+            last.weight.zero_()
+            last.bias.zero_()  # every probability is 0.5
+        spectra = np.ones((1, 64))
+        predictions, _ = predict(
+            self.model, spectra, self.classes, threshold=[0.4, 0.6, 0.4]
+        )
+        self.assertEqual(predictions, ["Ag+Cu"])
+
     def test_training_learns_a_mixture(self):
         # Three made-up elements with dips in different places; a mixture
         # has the dips of both.
@@ -256,6 +267,115 @@ class MultilabelTests(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
+class EnsembleTests(unittest.TestCase):
+    """Tests for averaging several networks."""
+
+    def setUp(self):
+        from train_cnn import Ensemble
+
+        self.classes = ["Ag", "Au", "Cu"]
+        self.members = []
+        for seed in range(3):
+            torch.manual_seed(seed)
+            member = build_model(3, 64, pool=8, multilabel=True)
+            member.set_normalisation(torch.rand(64), torch.rand(64) + 0.5)
+            self.members.append(member)
+        self.ensemble = Ensemble(self.members)
+        self.spectra = np.random.default_rng(0).uniform(0.5, 1.0, size=(4, 64))
+
+    def test_the_probabilities_are_the_mean_of_the_members(self):
+        from train_cnn import member_probabilities
+
+        each = member_probabilities(self.ensemble, self.spectra)
+        self.assertEqual(each.shape, (3, 4, 3))
+        _, mean = predict(self.ensemble, self.spectra, self.classes)
+        np.testing.assert_allclose(mean, each.mean(axis=0), atol=1.0e-7)
+        for member, probabilities in zip(self.members, each):
+            _, alone = predict(member, self.spectra, self.classes)
+            np.testing.assert_allclose(probabilities, alone, atol=1.0e-7)
+
+    def test_the_ensemble_survives_saving(self):
+        from train_cnn import Ensemble
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ensemble.pt"
+            save_model(self.ensemble, path, self.classes)
+            loaded, classes = load_model(path)
+        self.assertIsInstance(loaded, Ensemble)
+        self.assertEqual(len(loaded.members), 3)
+        self.assertTrue(loaded.multilabel)
+        self.assertEqual(classes, self.classes)
+        _, before = predict(self.ensemble, self.spectra, self.classes)
+        _, after = predict(loaded, self.spectra, classes)
+        np.testing.assert_allclose(before, after, atol=1.0e-6)
+
+    def test_a_single_network_has_no_spread(self):
+        from train_cnn import member_probabilities
+
+        each = member_probabilities(self.members[0], self.spectra)
+        self.assertEqual(each.shape, (1, 4, 3))
+
+    def test_the_members_must_match(self):
+        from train_cnn import Ensemble
+
+        with self.assertRaises(ValueError):
+            Ensemble([])
+        with self.assertRaises(ValueError):
+            Ensemble([self.members[0], build_model(3, 64, pool=8)])
+
+
+@unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
+class FeatureTests(unittest.TestCase):
+    """Tests for what the network reads."""
+
+    def test_the_depth_of_a_mixture_is_the_sum_of_its_parts(self):
+        from train_cnn import _features
+
+        rng = np.random.default_rng(0)
+        a = np.exp(-rng.uniform(0.0, 1.0, 50))
+        b = np.exp(-rng.uniform(0.0, 1.0, 50))
+        depth = _features(np.vstack([a, b, 0.7 * a * b]), "depth")
+        mixture = depth[2] - depth[0] - depth[1]
+        # equal up to a constant, which is the level of each spectrum
+        np.testing.assert_allclose(mixture, mixture[0], atol=1.0e-10)
+
+    def test_a_black_bin_is_clipped(self):
+        from train_cnn import _features
+
+        spectra = np.array([[1.0, 1.0, 0.0, 1.0, 1.0]])
+        self.assertTrue(np.all(np.isfinite(_features(spectra, "depth"))))
+
+    def test_an_unknown_kind_raises(self):
+        from train_cnn import _features
+
+        with self.assertRaises(ValueError):
+            _features(np.ones((1, 4)), "cross-section")
+        with self.assertRaises(ValueError):
+            build_model(2, 64, pool=8, features="cross-section")
+
+    def test_the_kind_survives_saving_and_is_used(self):
+        from train_cnn import _features
+
+        model = build_model(2, 64, pool=8, features="depth")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cnn.pt"
+            save_model(model, path, ["Ag", "Au"])
+            loaded, _ = load_model(path)
+            checkpoint = torch.load(path, weights_only=False)
+            del checkpoint["features"]
+            torch.save(checkpoint, path)
+            old, _ = load_model(path)
+        self.assertEqual(loaded.feature_kind, "depth")
+        self.assertEqual(old.feature_kind, "ratio")
+
+        spectra = np.random.default_rng(0).uniform(0.5, 1.0, size=(3, 64))
+        _, p = predict(loaded, spectra, ["Ag", "Au"])
+        with torch.no_grad():
+            logits = loaded(torch.tensor(_features(spectra, "depth"), dtype=torch.float32))
+        np.testing.assert_allclose(p, torch.softmax(logits, dim=1).numpy(), atol=1.0e-6)
+
+
+@unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
 class ClassifySectionsTests(unittest.TestCase):
     """Tests for classifying the sections of a segmentation."""
 
@@ -288,3 +408,42 @@ class ClassifySectionsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
+class CalibrationTests(unittest.TestCase):
+    """Tests for the per-element thresholds."""
+
+    def test_the_threshold_gives_the_false_positive_rate(self):
+        from train_cnn import calibrate_thresholds
+
+        rng = np.random.default_rng(0)
+        targets = (rng.random((2000, 2)) < 0.3).astype(float)
+        # element 0 stays low when absent, element 1 does not
+        probabilities = np.where(
+            targets == 1, 0.9, rng.random((2000, 2)) * [0.2, 0.8]
+        )
+        thresholds = calibrate_thresholds(probabilities, targets, 0.05)
+        for column in range(2):
+            absent = probabilities[targets[:, column] == 0, column]
+            self.assertAlmostEqual(
+                float(np.mean(absent > thresholds[column])), 0.05, delta=0.01
+            )
+        self.assertLess(thresholds[0], thresholds[1])
+
+    def test_the_present_spectra_do_not_count(self):
+        from train_cnn import calibrate_thresholds
+
+        probabilities = np.array([[0.1], [0.2], [0.99]])
+        targets = np.array([[0], [0], [1]])
+        self.assertLessEqual(calibrate_thresholds(probabilities, targets, 0.5)[0], 0.2)
+
+    def test_the_inputs_are_checked(self):
+        from train_cnn import calibrate_thresholds
+
+        with self.assertRaises(ValueError):
+            calibrate_thresholds(np.zeros((3, 2)), np.zeros((3, 1)))
+        with self.assertRaises(ValueError):
+            calibrate_thresholds(np.zeros((3, 1)), np.zeros((3, 1)), 0.0)
+        with self.assertRaises(ValueError):
+            calibrate_thresholds(np.zeros((3, 1)), np.ones((3, 1)))
