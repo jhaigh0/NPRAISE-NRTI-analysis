@@ -117,6 +117,17 @@ DEFAULT_BACKGROUND_RANGE = (0.0, 0.0)
 # run is part of the noise of the transmission.
 DEFAULT_OPEN_BEAM_RATIO = 1.0
 
+# The effects of a real measurement that the model leaves out, which
+# are off by default. An energy scale off by a fraction, a resolution
+# wider or narrower than the one measured, and a slow wave in the
+# baseline (the Fe standard has one of about 0.5 %) are each drawn per
+# spectrum when they are switched on, so a classifier trained on the
+# spectra cannot rely on the model being exact.
+DEFAULT_ENERGY_SHIFT = 0.0
+DEFAULT_WIDTH_RANGE = (1.0, 1.0)
+DEFAULT_WAVE_AMPLITUDE = 0.0
+DEFAULT_WAVE_CYCLES = (0.5, 3.0)
+
 # The shape of the neutron flux on the analysis grid, from the
 # empty-beam run 26225 summed over every pixel.
 DEFAULT_FLUX_PATH = Path(__file__).with_name("open_beam_flux.npz")
@@ -160,6 +171,18 @@ class SynthesisConfig:
         refinement: How many times finer than the measurement grid the
             cross-sections are evaluated.
         doppler: Whether to apply the Doppler broadening of the sample.
+        energy_shift: The largest error of the energy scale, as a
+            fraction. Each spectrum is shifted by a fraction drawn
+            uniformly from plus to minus this.
+        width_range: The range of a factor on the width of the
+            instrument resolution, drawn log-uniformly for each
+            spectrum.
+        wave_amplitude: The largest amplitude of a slow wave in the
+            baseline, as a fraction of the signal. Each spectrum gets
+            ``1 + a sin(...)`` with ``a`` drawn uniformly up to this, a
+            random phase, and ``wave_cycles`` cycles over the log of the
+            energy range.
+        wave_cycles: The range of the number of cycles of the wave.
         correction_window: The width, in bins, of the running median
             used to smooth the correction that is applied to the ENDF
             cross-section. The correction is the difference between the
@@ -192,6 +215,19 @@ class SynthesisConfig:
     refinement: int = 60
     doppler: bool = True
     correction_window: int | None = None
+    energy_shift: float = DEFAULT_ENERGY_SHIFT
+    width_range: tuple[float, float] = DEFAULT_WIDTH_RANGE
+    wave_amplitude: float = DEFAULT_WAVE_AMPLITUDE
+    wave_cycles: tuple[float, float] = DEFAULT_WAVE_CYCLES
+
+    @property
+    def augmented(self) -> bool:
+        """Whether any of the effects of a real measurement is switched on."""
+        return (
+            self.energy_shift > 0.0
+            or tuple(self.width_range) != (1.0, 1.0)
+            or self.wave_amplitude > 0.0
+        )
 
     def validate(self) -> None:
         """Check that the configuration is usable.
@@ -199,7 +235,13 @@ class SynthesisConfig:
         Raises:
             ValueError: If any of the ranges is empty or out of order.
         """
-        for name in ("density_range", "count_range", "brightness_range"):
+        for name in (
+            "density_range",
+            "count_range",
+            "brightness_range",
+            "width_range",
+            "wave_cycles",
+        ):
             low, high = getattr(self, name)
             if low <= 0.0 or high <= 0.0:
                 raise ValueError(
@@ -224,6 +266,15 @@ class SynthesisConfig:
             raise ValueError(
                 "The detector width cannot be negative, but it is "
                 f"{self.detector_width}."
+            )
+        if not 0.0 <= self.energy_shift < 0.5:
+            raise ValueError(
+                f"The energy shift must be in [0, 0.5), but it is {self.energy_shift}."
+            )
+        if not 0.0 <= self.wave_amplitude < 1.0:
+            raise ValueError(
+                "The wave amplitude must be in [0, 1), but it is "
+                f"{self.wave_amplitude}."
             )
         if self.refinement < 1:
             raise ValueError(
@@ -510,6 +561,8 @@ class SyntheticGenerator:
         self,
         symbols: Sequence[str],
         densities: Sequence[float] | np.ndarray,
+        *,
+        width_scale: float = 1.0,
     ) -> np.ndarray:
         """The transmission of a sample, as the instrument measures it.
 
@@ -517,6 +570,8 @@ class SyntheticGenerator:
             symbols: The elements in the sample.
             densities: The areal density of each element, in atoms per
                 barn. A two-dimensional array gives one sample per row.
+            width_scale: A factor on the width of the instrument
+                resolution.
 
         Returns:
             The transmission on the measurement grid, one row per sample
@@ -537,7 +592,10 @@ class SyntheticGenerator:
         sections = np.stack([self.fine_cross_section(s) for s in symbols])
         depth = densities @ sections
         result = resolve_transmission(
-            np.exp(-depth), self.fine_energies, self.resolution(), self.centres
+            np.exp(-depth),
+            self.fine_energies,
+            self.resolution() * width_scale,
+            self.centres,
         )
         # the correction for the gaps in the ENDF data, in optical depth
         extra = np.zeros_like(result)
@@ -812,6 +870,50 @@ class SyntheticGenerator:
             empty = rng.poisson(ratio * open_beam) / ratio
         return sample_counts / np.maximum(empty, 1.0 / (ratio or 1.0))
 
+    def _augment(
+        self,
+        symbols: Sequence[str],
+        parts: np.ndarray,
+        rng: np.random.Generator,
+    ) -> np.ndarray:
+        """The transmissions with the effects of a real measurement added.
+
+        Each spectrum gets its own resolution width, energy shift and
+        baseline wave, drawn from the configuration.
+
+        Args:
+            symbols: The elements in the sample.
+            parts: The areal density of each element, one row per
+                spectrum.
+            rng: The random number generator.
+
+        Returns:
+            The transmissions, one row per spectrum.
+        """
+        config = self.config
+        low, high = config.width_range
+        log_energy = np.log(self.centres)
+        position = (log_energy - log_energy[0]) / (log_energy[-1] - log_energy[0])
+        rows = []
+        for row in parts:
+            scale = float(np.exp(rng.uniform(np.log(low), np.log(high))))
+            transmission = self.transmission(symbols, row, width_scale=scale)
+            shift = rng.uniform(-config.energy_shift, config.energy_shift)
+            if shift != 0.0:
+                # the measured E is (1 + shift) times the true one
+                transmission = np.interp(
+                    log_energy - np.log1p(shift), log_energy, transmission
+                )
+            if config.wave_amplitude > 0.0:
+                amplitude = rng.uniform(0.0, config.wave_amplitude)
+                cycles = rng.uniform(*config.wave_cycles)
+                phase = rng.uniform(0.0, 2.0 * np.pi)
+                transmission = transmission * (
+                    1.0 + amplitude * np.sin(2.0 * np.pi * cycles * position + phase)
+                )
+            rows.append(transmission)
+        return np.vstack(rows)
+
     def generate(
         self,
         symbol: str,
@@ -908,9 +1010,11 @@ class SyntheticGenerator:
         densities, counts, brightness, background = self._draw(
             rng, n_samples, density
         )
-        transmission = self.transmission(
-            list(symbols), densities[:, None] * weights[None, :]
-        )
+        parts = densities[:, None] * weights[None, :]
+        if self.config.augmented:
+            transmission = self._augment(list(symbols), parts, rng)
+        else:
+            transmission = self.transmission(list(symbols), parts)
 
         # the brightness of a mixture is the weighted mean of the
         # brightnesses of its parts

@@ -547,6 +547,75 @@ class VisibilityTests(unittest.TestCase):
         self.assertIsNone(self.generator.visible_density_range("Ag", sigma=1.0e9))
 
 
+class AugmentationTests(unittest.TestCase):
+    """Tests for the effects of a real measurement added to the spectra."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.path = Path(cls._tmp.name) / "dictionary.npz"
+        _make_dictionary(cls.path)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def _generator(self, **settings):
+        config = SynthesisConfig(open_beam_ratio=None, **settings)
+        return SyntheticGenerator.from_dictionary(self.path, config=config)
+
+    def test_it_is_off_by_default(self):
+        self.assertFalse(SynthesisConfig().augmented)
+        self.assertTrue(SynthesisConfig(wave_amplitude=0.01).augmented)
+        self.assertTrue(SynthesisConfig(width_range=(0.8, 1.2)).augmented)
+
+    def test_the_settings_are_checked(self):
+        for settings in (
+            {"energy_shift": -0.1},
+            {"energy_shift": 0.5},
+            {"wave_amplitude": 1.0},
+            {"width_range": (1.2, 0.8)},
+            {"wave_cycles": (0.0, 1.0)},
+        ):
+            with self.subTest(settings=settings), self.assertRaises(ValueError):
+                SynthesisConfig(**settings).validate()
+
+    def test_a_wider_resolution_makes_shallower_dips(self):
+        generator = self._generator()
+        narrow = generator.transmission(["Ag"], [1.0e-3])
+        wide = generator.transmission(["Ag"], [1.0e-3], width_scale=3.0)
+        self.assertGreater(wide.min(), narrow.min())
+
+    def test_a_wave_changes_the_baseline_by_at_most_its_amplitude(self):
+        plain = self._generator()
+        waved = self._generator(wave_amplitude=0.05)
+        rng = np.random.default_rng(0)
+        parts = np.array([[1.0e-3]] * 20)
+        exact = plain.transmission(["Ag"], parts)
+        moved = waved._augment(["Ag"], parts, rng)
+        ratio = moved / exact
+        self.assertLessEqual(np.abs(ratio - 1.0).max(), 0.05 + 1.0e-12)
+        self.assertGreater(np.abs(ratio - 1.0).max(), 0.01)
+
+    def test_a_shift_moves_the_dip(self):
+        generator = self._generator(energy_shift=0.2)
+        rng = np.random.default_rng(1)
+        parts = np.array([[1.0e-3]] * 50)
+        exact = generator.transmission(["Ag"], parts[:1])[0]
+        moved = generator._augment(["Ag"], parts, rng)
+        lowest = [int(np.argmin(row)) for row in moved]
+        self.assertGreater(len(set(lowest)), 1)
+        self.assertIn(int(np.argmin(exact)), range(min(lowest), max(lowest) + 1))
+
+    def test_the_spectra_are_reproducible(self):
+        generator = self._generator(
+            energy_shift=0.01, width_range=(0.8, 1.25), wave_amplitude=0.01
+        )
+        a = generator.generate("Ag", n_samples=3, seed=4).spectra
+        b = generator.generate("Ag", n_samples=3, seed=4).spectra
+        np.testing.assert_array_equal(a, b)
+
+
 class CommandLineTests(unittest.TestCase):
     """Tests for the command line interface."""
 
