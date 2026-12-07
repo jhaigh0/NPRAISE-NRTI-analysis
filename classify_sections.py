@@ -14,6 +14,11 @@ A multi-label CNN (``train_cnn.py --max-elements 2``) says yes or no to
 each element on its own, so a section can come out as ``Gd+Ta``, or as
 ``none`` when no element passes the threshold.
 
+A faint element on top of a strong one is hard to see in the whole
+spectrum. When a section is another section with something on top (a Gd
+foil on Ta), dividing the two transmissions cancels what they share and
+leaves the layer, which is classified on its own (:func:`find_layers`).
+
 Example::
 
     pixi run python -m data_manipulation.segmentation \\
@@ -32,7 +37,193 @@ from pathlib import Path
 
 import numpy as np
 
-from train_cnn import load_model, predict
+from data_manipulation.energy_calibration import (
+    ALL_CANDIDATES,
+    DEFAULT_FLIGHT_PATH_RANGE,
+    DEFAULT_USED_FLIGHT_PATH,
+    candidate_templates,
+    estimate_scale,
+    rescale,
+    scales_for,
+)
+from train_cnn import load_model, member_probabilities, predict
+
+
+def _combine(values: np.ndarray, variances: np.ndarray, binning: int):
+    """Inverse-variance means of groups of ``binning`` adjacent bins."""
+    n = values.size // binning * binning
+    w = 1.0 / variances[:n].reshape(-1, binning)
+    v = values[:n].reshape(-1, binning)
+    total = w.sum(axis=1)
+    return (w * v).sum(axis=1) / total, 1.0 / total
+
+
+def deepest_dip(
+    depth: np.ndarray, variance: np.ndarray, binning: int = 5, window: int = 31
+) -> float:
+    """How far below its surroundings the deepest dip of a spectrum is, in sigma.
+
+    The spectrum is given as ``ln T`` with its variance. Bins are combined
+    first, about the width of a resolved resonance, and each is compared
+    with a running median, which follows slow changes but not a dip, as
+    ``segmentation.has_dips`` does with counts. Bumps are ignored.
+
+    Args:
+        depth: ``ln T`` in each bin. Bins that are not finite are skipped.
+        variance: The variance of ``ln T`` in each bin.
+        binning: How many adjacent bins to combine.
+        window: The width of the running median, in combined bins.
+
+    Returns:
+        The largest ``(median - value) / sigma``, or 0 when there are too
+        few bins.
+    """
+    from scipy import ndimage
+
+    used = np.isfinite(depth) & np.isfinite(variance) & (variance > 0)
+    if used.sum() < 3 * binning:
+        return 0.0
+    values, variances = _combine(depth[used], variance[used], binning)
+    baseline = ndimage.median_filter(values, size=min(window, values.size), mode="nearest")
+    return float(np.max((baseline - values) / np.sqrt(variances)))
+
+
+def separate_layer(
+    top: np.ndarray,
+    top_error: np.ndarray,
+    base: np.ndarray,
+    base_error: np.ndarray,
+    *,
+    clip: float = 3.0,
+    iterations: int = 5,
+) -> dict:
+    """Divide a section's spectrum by another's, leaving what lies on top.
+
+    Transmissions of layers multiply, so a section that is another
+    section's material with something on top has
+
+    .. math::
+
+        \\ln T_{top} = c + k \\ln T_{base} + \\ln T_{layer}
+
+    where ``k`` allows the shared material to be thicker or thinner and
+    ``c`` takes up any change of level. ``c`` and ``k`` are fitted by
+    weighted least squares, and bins more than ``clip`` sigma from the fit
+    are left out and the fit repeated, so the dips of the layer itself do
+    not pull ``k``. What is left is the layer.
+
+    Args:
+        top: The transmission of the section to explain.
+        top_error: Its uncertainty.
+        base: The transmission of the section that might lie under it.
+        base_error: Its uncertainty.
+        clip: The outlier cut, in sigma.
+        iterations: How many times to refit after cutting outliers.
+
+    Returns:
+        ``layer`` (the transmission of what is left, NaN where unusable),
+        ``depth`` (``ln`` of it, without the level) and ``variance``,
+        ``k``, ``explained`` (the share of the top's shape, as a
+        chi-squared about its mean, that the base accounts for) and
+        ``dip`` (the deepest dip of the layer, in sigma).
+    """
+    top, base = np.asarray(top, float), np.asarray(base, float)
+    used = (
+        np.isfinite(top) & np.isfinite(base) & (top > 0) & (base > 0)
+        & np.isfinite(top_error) & np.isfinite(base_error)
+        & (top_error > 0) & (base_error > 0)
+    )
+    y = np.where(used, np.log(np.where(used, top, 1.0)), np.nan)
+    x = np.where(used, np.log(np.where(used, base, 1.0)), np.nan)
+    vy = np.where(used, (top_error / np.where(used, top, 1.0)) ** 2, np.nan)
+    vx = np.where(used, (base_error / np.where(used, base, 1.0)) ** 2, np.nan)
+
+    nan = np.full(top.shape, np.nan)
+    empty = {"layer": nan, "depth": nan, "variance": nan, "k": 0.0, "explained": 0.0, "dip": 0.0}
+    if used.sum() < 10:
+        return empty
+
+    k, keep = 1.0, used.copy()
+    for _ in range(iterations):
+        w = np.where(keep, 1.0 / (vy + k * k * vx), 0.0)
+        sw = w.sum()
+        mx, my = (w * np.nan_to_num(x)).sum() / sw, (w * np.nan_to_num(y)).sum() / sw
+        dx, dy = np.nan_to_num(x - mx), np.nan_to_num(y - my)
+        sxx = (w * dx * dx).sum()
+        k = max(float((w * dx * dy).sum() / sxx), 0.0) if sxx > 0 else 0.0
+        c = my - k * mx
+        residual = y - c - k * x
+        sigma = np.sqrt(vy + k * k * vx)
+        new = used & (np.abs(residual) <= clip * sigma)
+        if new.sum() < 10 or np.array_equal(new, keep):
+            break
+        keep = new
+
+    depth = y - c - k * x
+    variance = vy + k * k * vx
+
+    def shape(values, var):
+        w = 1.0 / var[used]
+        v = values[used]
+        return float((w * (v - (w * v).sum() / w.sum()) ** 2).sum())
+
+    own = shape(y, vy)
+    explained = 1.0 - shape(depth, variance) / own if own > 0 else 0.0
+    return {
+        "layer": np.exp(depth),
+        "depth": depth,
+        "variance": variance,
+        "k": k,
+        "explained": explained,
+        "dip": deepest_dip(depth, variance),
+    }
+
+
+def find_layers(
+    spectra: np.ndarray,
+    errors: np.ndarray,
+    open_beam: np.ndarray,
+    *,
+    sigma: float = 5.0,
+    min_explained: float = 0.75,
+) -> dict[int, dict]:
+    """Find the sections that are another section with a layer on top.
+
+    Each section that is not open beam is divided by every other one
+    (:func:`separate_layer`). The base is the one that accounts for most
+    of the section's shape. The section is reported as a layer over it
+    when the base accounts for at least ``min_explained`` of the shape,
+    so that the two really share a material, and what is left still has
+    a dip of at least ``sigma``.
+
+    Args:
+        spectra: The transmission of each section.
+        errors: Their uncertainties.
+        open_beam: Which sections are open beam; they are neither tops
+            nor bases.
+        sigma: The depth of dip the layer must have.
+        min_explained: The share of the shape the base must account for.
+
+    Returns:
+        For each section with a layer, its base and the result of
+        :func:`separate_layer`.
+    """
+    found = {}
+    candidates = [r for r in range(len(spectra)) if not open_beam[r]]
+    for top in candidates:
+        best = None
+        for base in candidates:
+            if base == top:
+                continue
+            result = separate_layer(spectra[top], errors[top], spectra[base], errors[base])
+            if best is None or result["explained"] > best[1]["explained"]:
+                best = (base, result)
+        if best is None:
+            continue
+        base, result = best
+        if result["explained"] >= min_explained and result["dip"] >= sigma:
+            found[top] = {"base": base, **result}
+    return found
 
 
 def classify_sections(
@@ -41,8 +232,21 @@ def classify_sections(
     classes: Sequence[str],
     top: int = 3,
     threshold: float = 0.5,
+    layers: bool = True,
+    layer_sigma: float = 5.0,
+    energy_scale: float = 1.0,
 ) -> list[dict]:
     """Classify the sections of a saved segmentation.
+
+    The network was trained on ENDF energies, so a run converted with the
+    wrong flight path must be moved to the true energy axis first:
+    ``energy_scale`` is the recorded energy over the true one (see
+    :mod:`data_manipulation.energy_calibration`).
+
+    With ``layers``, a section that is another section with something on
+    top (:func:`find_layers`) also has the layer on its own classified,
+    which is far easier than finding a faint element under a strong one.
+    It needs the uncertainties of the spectra in the file.
 
     Args:
         path: The ``.npz`` file written by ``save_segmentation``.
@@ -51,6 +255,9 @@ def classify_sections(
         top: How many of the most likely elements to report.
         threshold: The probability above which a multi-label network
             calls an element present.
+        layers: Whether to look for layers.
+        layer_sigma: The depth of dip, in sigma, a layer must have.
+        energy_scale: The recorded energy divided by the true one.
 
     Returns:
         One record per section: its region number, pixels, whether it is
@@ -63,6 +270,20 @@ def classify_sections(
         open_beam = np.asarray(data["open_beam"], dtype=bool)
         pixels = np.asarray(data["region_pixels"], dtype=int)
         mixture = data["mixture_of_region"] if "mixture_of_region" in data else None
+        errors = (
+            np.asarray(data["spectra_uncertainties"], dtype=float)
+            if "spectra_uncertainties" in data
+            else None
+        )
+        edges = np.asarray(data["x_bins"], dtype=float) if "x_bins" in data else None
+
+    if energy_scale != 1.0:
+        if edges is None:
+            raise ValueError("The file has no x_bins, so its energy axis cannot be rescaled.")
+        centres = np.sqrt(edges[1:] * edges[:-1])
+        spectra = rescale(spectra, centres, energy_scale)
+        if errors is not None:
+            errors = rescale(errors, centres, energy_scale)
 
     records = []
     for region in range(len(spectra)):
@@ -84,11 +305,50 @@ def classify_sections(
         fill = np.nanmedian(rows, axis=1, keepdims=True)
         rows = np.where(np.isfinite(rows), rows, fill)
         predictions, probabilities = predict(model, rows, classes, threshold)
-        for region, name, p in zip(wanted, predictions, probabilities):
+        spreads = member_probabilities(model, rows).std(axis=0)
+        for region, name, p, s in zip(wanted, predictions, probabilities, spreads):
             order = np.argsort(p)[::-1][:top]
             records[region]["element"] = name
             records[region]["probabilities"] = {classes[i]: round(float(p[i]), 3) for i in order}
+            records[region]["spread"] = {classes[i]: round(float(s[i]), 3) for i in order}
+
+    if layers and errors is not None:
+        found = find_layers(spectra, errors, open_beam, sigma=layer_sigma)
+        if found:
+            tops = sorted(found)
+            # unusable bins of a layer are set to its level, which is 1
+            rows = np.vstack([np.nan_to_num(found[t]["layer"], nan=1.0) for t in tops])
+            predictions, probabilities = predict(model, rows, classes, threshold)
+            spreads = member_probabilities(model, rows).std(axis=0)
+            for t, name, p, s in zip(tops, predictions, probabilities, spreads):
+                order = np.argsort(p)[::-1][:top]
+                base = int(found[t]["base"])
+                # Scaling ln T by k is exact only before the resolution
+                # broadens the dips, so a thicker piece of the same
+                # material leaves a residue shaped like the base's
+                # resonances. A layer that looks like its base is most
+                # likely that, not a new material.
+                same = set(name.split("+")) <= set(records[base].get("element", "").split("+"))
+                records[t]["layer"] = {
+                    "over": base,
+                    "k": round(float(found[t]["k"]), 3),
+                    "explained": round(float(found[t]["explained"]), 3),
+                    "dip_sigma": round(float(found[t]["dip"]), 1),
+                    "element": name,
+                    "probabilities": {classes[i]: round(float(p[i]), 3) for i in order},
+                    "spread": {classes[i]: round(float(s[i]), 3) for i in order},
+                    "same_as_base": bool(same and name != "none"),
+                }
     return records
+
+
+def _format(record: dict) -> str:
+    """The probabilities of a record, with the spread of an ensemble."""
+    spread = record.get("spread", {})
+    return ", ".join(
+        f"{k} {v:.2f}" + (f"±{spread[k]:.2f}" if spread.get(k, 0.0) > 0 else "")
+        for k, v in record["probabilities"].items()
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -108,7 +368,47 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=0.5,
         help="The probability above which a multi-label network calls an element present.",
     )
+    parser.add_argument(
+        "--no-layers",
+        action="store_true",
+        help="Do not look for sections that are another section with a layer on top.",
+    )
+    parser.add_argument(
+        "--layer-sigma",
+        type=float,
+        default=5.0,
+        help="The depth of dip, in sigma, the layer on top of a section must have.",
+    )
+    energy = parser.add_mutually_exclusive_group()
+    energy.add_argument(
+        "--calibrate",
+        action="store_true",
+        help="Find each run's energy scale from its own dips (energy_calibration) "
+        "and move it to the true energy axis before classifying.",
+    )
+    energy.add_argument(
+        "--flight-path",
+        type=float,
+        nargs="+",
+        default=None,
+        help="The true flight path of each run in metres (one for all, or one per file), "
+        "e.g. from the nGEM position log.",
+    )
+    parser.add_argument(
+        "--used-flight-path",
+        type=float,
+        default=DEFAULT_USED_FLIGHT_PATH,
+        help="The flight path the runs were converted to energy with, in metres.",
+    )
+    parser.add_argument(
+        "--dictionary",
+        type=Path,
+        default=Path("dictionary_all_elements.npz"),
+        help="The dictionary the candidates for --calibrate come from.",
+    )
     args = parser.parse_args(argv)
+    if args.flight_path is not None and len(args.flight_path) not in (1, len(args.segmentation)):
+        parser.error("give one --flight-path, or one per segmentation file")
 
     try:
         model, classes = load_model(args.model)
@@ -117,29 +417,97 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     print(f"the classes: {', '.join(classes)}")
 
-    results = {}
-    for path in args.segmentation:
+    templates = None
+    if args.calibrate:
+        # every element with resonances in range, not just the network's
+        # classes: an element the network does not know would otherwise
+        # be lined up with one it does, at an absurd scale
+        candidates = list(dict.fromkeys(list(ALL_CANDIDATES) + list(classes)))
         try:
-            records = classify_sections(path, model, classes, threshold=args.threshold)
+            templates, _ = candidate_templates(args.dictionary, candidates)
+        except (OSError, KeyError, ValueError) as exc:
+            print(f"Error: could not build the candidates: {exc}", file=sys.stderr)
+            return 2
+        trial_scales = scales_for(DEFAULT_FLIGHT_PATH_RANGE, args.used_flight_path)
+
+    results = {}
+    scales = {}
+    for index, path in enumerate(args.segmentation):
+        scale = 1.0
+        if args.flight_path is not None:
+            length = args.flight_path[0 if len(args.flight_path) == 1 else index]
+            scale = (args.used_flight_path / length) ** 2
+        elif templates is not None:
+            try:
+                with np.load(path) as data:
+                    edges = np.asarray(data["x_bins"], dtype=float)
+                    estimate = estimate_scale(
+                        np.asarray(data["spectra_samples"], dtype=float),
+                        np.asarray(data["spectra_uncertainties"], dtype=float),
+                        np.sqrt(edges[1:] * edges[:-1]),
+                        templates,
+                        scales=trial_scales,
+                        used_flight_path=args.used_flight_path,
+                        skip=np.asarray(data["open_beam"], dtype=bool),
+                    )
+            except (OSError, KeyError, ValueError) as exc:
+                print(f"Error: could not calibrate {path}: {exc}", file=sys.stderr)
+                return 1
+            scale = estimate.scale
+        if scale != 1.0:
+            scales[str(path)] = {
+                "energy_scale": round(scale, 5),
+                "flight_path": round(args.used_flight_path / np.sqrt(scale), 4),
+            }
+        try:
+            records = classify_sections(
+                path,
+                model,
+                classes,
+                threshold=args.threshold,
+                layers=not args.no_layers,
+                layer_sigma=args.layer_sigma,
+                energy_scale=scale,
+            )
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: could not classify {path}: {exc}", file=sys.stderr)
             return 1
         results[str(path)] = records
         print(f"\n{path.name}")
+        if scale != 1.0:
+            print(
+                f"  energies divided by {scale:.4f} "
+                f"(flight path {args.used_flight_path / np.sqrt(scale):.3f} m)"
+            )
         for record in records:
             head = f"  section {record['region']} ({record['pixels']} px)"
             if record["open_beam"]:
                 print(f"{head}: open beam, not classified")
                 continue
-            probabilities = ", ".join(f"{k} {v:.2f}" for k, v in record["probabilities"].items())
+            probabilities = _format(record)
             mix = ""
             if "mix_of" in record:
                 mix = " [looks like " + " + ".join(
                     f"{w:.2f} x section {j}" for j, w in record["mix_of"].items()
                 ) + "]"
             print(f"{head}: {record['element']} ({probabilities}){mix}")
+            if "layer" in record:
+                layer = record["layer"]
+                layer_probabilities = _format(layer)
+                print(
+                    f"    on top of section {layer['over']} "
+                    f"(k {layer['k']:.2f}, explains {layer['explained']:.0%}, "
+                    f"dip {layer['dip_sigma']:.0f} sigma): "
+                    f"{layer['element']} ({layer_probabilities})"
+                    + (" - the base's own element, so most likely a thickness difference"
+                       if layer["same_as_base"] else "")
+                )
 
     if args.output is not None:
+        if scales:
+            # kept apart from the per-file lists of sections, so that
+            # readers of the older layout still work
+            results["energy_scales"] = scales
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(results, indent=2))
         print(f"\nwrote {args.output}")
