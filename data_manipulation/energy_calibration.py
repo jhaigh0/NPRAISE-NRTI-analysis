@@ -1,0 +1,420 @@
+"""Find the energy scale of a run from where its resonance dips fall.
+
+A run is converted from time of flight to energy with an assumed flight
+path L, as ``E = m L**2 / (2 t**2)``. The detector is portable, so the
+true L changes between campaigns (23.01 to 23.45 m in the nGEM position
+log), and a run converted with the wrong L has every energy off by the
+same factor, ``scale = (L_used / L_true)**2``. A 2 % error moves Au's
+4.906 eV dip most of the way to Ag's 5.19 eV dip, so a classifier
+trained on ENDF energies confuses the two.
+
+The scale is found by sliding each section's spectrum along the energy
+axis and fitting it, at each trial scale, with the ENDF transmission of
+each candidate element (plus a level and a smooth slope in ln E, which
+take up 1/v absorption and scattering). The dips line up best at the
+true scale. The profiles of the sections are summed, because they share
+one energy axis, and each section uses whichever element fits it best,
+so the elements need not be known. A section of an element that is not a
+candidate simply fits badly at every scale and adds little.
+
+Example::
+
+    pixi run python -m data_manipulation.energy_calibration \\
+        --segmentation regions.npz
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+# The flight path the example runs were converted with: the source at
+# z = 22.8 m and the detector at z = 0.63 m.
+DEFAULT_USED_FLIGHT_PATH = 23.43
+
+# The trial scales: up to 6 % either way, in steps of 0.05 %.
+DEFAULT_SCALES = np.linspace(0.94, 1.06, 241)
+
+# The flight paths that are plausible for the portable detector. The nGEM
+# position log has 23.01 to 23.45 m for cycles 23_02 to 26_01; this
+# leaves room either side. A run whose dips are of an element that is not
+# a candidate can otherwise line them up with another element's at an
+# absurd scale (the Hg run against elements without Hg gave 24.05 m).
+DEFAULT_FLIGHT_PATH_RANGE = (22.8, 23.7)
+
+# Every element the ENDF database gives a visible resonance between 1 and
+# 500 eV (Y and Pb have none). The candidates for the calibration should
+# be broad, not just the elements a classifier knows, because an unknown
+# element is exactly what the calibration must not be misled by.
+ALL_CANDIDATES = (
+    "Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Rb Sr Zr Nb Mo Ru Rh Pd Ag Cd "
+    "In Sn Sb Te I Cs Ba La Ce Pr Nd Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re "
+    "Os Ir Pt Au Hg Tl Bi Th U"
+).split()
+
+
+def scales_for(
+    flight_paths: tuple[float, float] = DEFAULT_FLIGHT_PATH_RANGE,
+    used: float = DEFAULT_USED_FLIGHT_PATH,
+    step: float = 5.0e-4,
+) -> np.ndarray:
+    """The trial scales that cover a range of true flight paths."""
+    low, high = sorted(flight_paths)
+    first, last = (used / high) ** 2, (used / low) ** 2
+    return np.arange(first, last + step / 2, step)
+
+
+@dataclass
+class ScaleEstimate:
+    """The energy scale of a run.
+
+    Attributes:
+        scale: The recorded energy divided by the true one.
+        error: Its one-sigma uncertainty: the larger of the scatter
+            of the sections' own scales and the statistical error from
+            the curvature of the summed profile (inflated by the reduced
+            chi-squared).
+        flight_path: The true flight path that gives this scale, in
+            metres.
+        sections: Each section used, with its own best scale and the
+            candidate that fits it best there.
+        scales: The trial scales.
+        profile: The summed chi-squared at each trial scale.
+    """
+
+    scale: float
+    error: float
+    flight_path: float
+    sections: list[dict]
+    scales: np.ndarray
+    profile: np.ndarray
+
+
+def rescale(
+    spectra: np.ndarray, centres: np.ndarray, scale: float
+) -> np.ndarray:
+    """Move spectra recorded with an energy axis off by ``scale`` to the true one.
+
+    A dip at the true energy ``E`` was recorded at ``scale * E``, so the
+    true spectrum at ``E`` is the recorded one at ``scale * E``. It is
+    interpolated in ln E. Energies that fall outside the recorded range
+    are NaN.
+
+    Args:
+        spectra: One spectrum per row, or a single spectrum.
+        centres: The bin centres, increasing.
+        scale: The recorded energy divided by the true one.
+
+    Returns:
+        The spectra on the true energy axis, the same shape.
+    """
+    spectra = np.asarray(spectra, dtype=float)
+    log_centres = np.log(np.asarray(centres, dtype=float))
+    target = log_centres + np.log(scale)
+    flat = np.atleast_2d(spectra)
+    result = np.vstack(
+        [np.interp(target, log_centres, row, left=np.nan, right=np.nan) for row in flat]
+    )
+    return result[0] if spectra.ndim == 1 else result
+
+
+def flight_path(scale: float, used: float = DEFAULT_USED_FLIGHT_PATH) -> float:
+    """The true flight path of a run whose energies are off by ``scale``."""
+    return float(used / np.sqrt(scale))
+
+
+def scale_profile(
+    spectrum: np.ndarray,
+    error: np.ndarray,
+    centres: np.ndarray,
+    templates: Mapping[str, np.ndarray],
+    scales: np.ndarray = DEFAULT_SCALES,
+) -> tuple[np.ndarray, list[str]]:
+    """How well a spectrum fits the candidates at each trial scale.
+
+    At each scale the spectrum is moved to the trial energy axis and
+    fitted in ln T, weighted by its uncertainty, by ``c + b ln E + k
+    ln T_j`` for each template ``T_j``, with ``k >= 0``. Only the bins
+    that stay inside the recorded range at every trial scale are used,
+    so the profile compares like with like.
+
+    Args:
+        spectrum: The recorded transmission.
+        error: Its uncertainty.
+        centres: The bin centres.
+        templates: The candidate transmissions on the true axis, by
+            name. Several templates of one element (different
+            thicknesses) are allowed.
+        scales: The trial scales.
+
+    Returns:
+        The best chi-squared at each scale, and the template that gave
+        it.
+
+    Raises:
+        ValueError: If there are no templates or too few usable bins.
+    """
+    if not templates:
+        raise ValueError("There are no candidate templates.")
+    centres = np.asarray(centres, dtype=float)
+    log_e = np.log(centres)
+    inside = (log_e + np.log(scales.max()) <= log_e[-1]) & (
+        log_e + np.log(scales.min()) >= log_e[0]
+    )
+    names = list(templates)
+    shapes = np.vstack([np.log(np.clip(templates[n], 1e-6, None)) for n in names])
+
+    best = np.full(scales.size, np.inf)
+    which = [""] * scales.size
+    for i, s in enumerate(scales):
+        t = rescale(spectrum, centres, s)
+        e = rescale(error, centres, s)
+        ok = inside & np.isfinite(t) & np.isfinite(e) & (t > 0) & (e > 0)
+        if ok.sum() < 10:
+            raise ValueError("Too few usable bins to fit.")
+        sw = t[ok] / e[ok]  # 1 / sigma of ln T
+        y = np.log(t[ok]) * sw
+        base = np.column_stack([np.ones(ok.sum()), log_e[ok]]) * sw[:, None]
+        m = shapes[:, ok] * sw[None, :]  # (templates, bins)
+
+        # the smooth part alone, which is also the fit when k would be < 0
+        coef, *_ = np.linalg.lstsq(base, y, rcond=None)
+        floor = float(np.sum((y - base @ coef) ** 2))
+
+        # every template at once, by the normal equations of c + b ln E + k m
+        bb = base.T @ base  # (2, 2)
+        bm = m @ base  # (templates, 2)
+        normal = np.empty((len(names), 3, 3))
+        normal[:, :2, :2] = bb
+        normal[:, :2, 2] = bm
+        normal[:, 2, :2] = bm
+        normal[:, 2, 2] = np.einsum("ij,ij->i", m, m)
+        rhs = np.empty((len(names), 3))
+        rhs[:, :2] = base.T @ y
+        rhs[:, 2] = m @ y
+        try:
+            solution = np.linalg.solve(normal, rhs[:, :, None])[:, :, 0]
+        except np.linalg.LinAlgError:
+            solution = np.stack([np.linalg.lstsq(a, r, rcond=None)[0] for a, r in zip(normal, rhs)])
+        chi = float(y @ y) - np.einsum("ij,ij->i", solution, rhs)
+        chi = np.where(solution[:, 2] < 0, floor, np.maximum(chi, 0.0))
+        j = int(np.argmin(chi))
+        best[i], which[i] = float(chi[j]), names[j]
+    return best, which
+
+
+def _minimum(scales: np.ndarray, profile: np.ndarray, dof: float) -> tuple[float, float]:
+    """The minimum of a profile, refined by a parabola, and its uncertainty."""
+    i = int(np.argmin(profile))
+    if 0 < i < len(scales) - 1:
+        y0, y1, y2 = profile[i - 1 : i + 2]
+        h = scales[i + 1] - scales[i]
+        curvature = (y0 - 2 * y1 + y2) / h**2
+        if curvature > 0:
+            shift = 0.5 * h * (y0 - y2) / (y0 - 2 * y1 + y2)
+            # Delta chi2 = 1, inflated by the reduced chi-squared, since
+            # the model never fits a real spectrum to the noise
+            inflation = max(1.0, profile[i] / max(dof, 1.0))
+            return float(scales[i] + shift), float(np.sqrt(2.0 * inflation / curvature))
+    return float(scales[i]), float("nan")
+
+
+def estimate_scale(
+    spectra: np.ndarray,
+    errors: np.ndarray,
+    centres: np.ndarray,
+    templates: Mapping[str, np.ndarray],
+    *,
+    scales: np.ndarray = DEFAULT_SCALES,
+    used_flight_path: float = DEFAULT_USED_FLIGHT_PATH,
+    skip: Sequence[bool] | None = None,
+) -> ScaleEstimate:
+    """The energy scale shared by the sections of a run.
+
+    Each section's profile is measured against its own best fit with no
+    candidate at all, so a section that no candidate explains (open
+    beam, or an element that is not a candidate) is nearly flat and
+    hardly moves the sum.
+
+    Args:
+        spectra: The sections' transmissions, one per row.
+        errors: Their uncertainties.
+        centres: The bin centres.
+        templates: The candidate transmissions on the true axis.
+        scales: The trial scales.
+        used_flight_path: The flight path the run was converted with.
+        skip: Sections to leave out, e.g. the open beam.
+
+    Returns:
+        The estimate.
+
+    Raises:
+        ValueError: If no section is left to fit.
+    """
+    spectra = np.atleast_2d(np.asarray(spectra, dtype=float))
+    errors = np.atleast_2d(np.asarray(errors, dtype=float))
+    skip = np.zeros(len(spectra), dtype=bool) if skip is None else np.asarray(skip, bool)
+    total = np.zeros(scales.size)
+    dof = 0.0
+    sections = []
+    for index, (spectrum, error) in enumerate(zip(spectra, errors)):
+        if skip[index]:
+            continue
+        profile, which = scale_profile(spectrum, error, centres, templates, scales)
+        total += profile - profile.max()
+        dof += np.isfinite(spectrum).sum()
+        own, own_error = _minimum(scales, profile, np.isfinite(spectrum).sum())
+        i = int(np.argmin(profile))
+        sections.append(
+            {
+                "section": index,
+                "scale": round(own, 5),
+                "error": round(own_error, 5),
+                "template": which[i],
+                "depth": round(float(profile.max() - profile.min()), 1),
+            }
+        )
+    if not sections:
+        raise ValueError("There is no section to fit.")
+    scale, error = _minimum(scales, total - total.min(), dof)
+    # The counts make the statistical error tiny; the sections of one run
+    # disagree by more than that (In and Au differ by 0.4 % in the In-Au
+    # run, perhaps a time offset), so their scatter is the honest error.
+    own = [s["scale"] for s in sections]
+    if len(own) > 1:
+        error = max(error, float(np.std(own, ddof=1)))
+    return ScaleEstimate(
+        scale=scale,
+        error=error,
+        flight_path=flight_path(scale, used_flight_path),
+        sections=sections,
+        scales=scales,
+        profile=total - total.min(),
+    )
+
+
+def element_templates(generator, symbols: Sequence[str], n_densities: int = 4) -> dict:
+    """ENDF transmissions of each element at a few thicknesses it can be seen at.
+
+    A single thickness would fit badly where the dips of the sample are
+    black and the template's are not, or the other way round.
+
+    Args:
+        generator: A :class:`~data_manipulation.synthesize.SyntheticGenerator`.
+        symbols: The candidate elements.
+        n_densities: How many thicknesses of each.
+
+    Returns:
+        The transmissions on the generator's grid, keyed ``'Au@1e-03'``.
+    """
+    templates = {}
+    for symbol in symbols:
+        found = generator.visible_density_range(symbol)
+        if found is None:
+            continue
+        for density in np.geomspace(found[0] * 3.0, found[1], n_densities):
+            templates[f"{symbol}@{density:.0e}"] = generator.transmission([symbol], [density])
+    return templates
+
+
+def candidate_templates(
+    dictionary: str | Path, candidates: Sequence[str] = ALL_CANDIDATES
+) -> tuple[dict, object]:
+    """The templates of the candidates, from a dictionary and the ENDF database.
+
+    Elements that have no measured standard in the dictionary are added
+    from ENDF alone; only their transmission is needed here.
+
+    Returns:
+        The templates, and the generator they came from.
+    """
+    from data_manipulation.synthesize import SyntheticGenerator
+
+    generator = SyntheticGenerator.from_dictionary(dictionary)
+    missing = [c for c in candidates if c not in generator.brightness]
+    if missing:
+        generator = SyntheticGenerator.from_dictionary(dictionary, unmeasured=missing)
+    return element_templates(generator, list(candidates)), generator
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Estimate the energy scale of one or more segmentations."""
+    parser = argparse.ArgumentParser(
+        description="Find a run's energy scale (its true flight path) from its resonances.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("--segmentation", required=True, nargs="+", type=Path)
+    parser.add_argument("--dictionary", type=Path, default=Path("dictionary_all_elements.npz"))
+    parser.add_argument(
+        "--candidates",
+        nargs="+",
+        default=list(ALL_CANDIDATES),
+        help="The elements whose dips the runs are lined up with (default: every "
+        "element with a visible resonance between 1 and 500 eV).",
+    )
+    parser.add_argument(
+        "--flight-path-range",
+        type=float,
+        nargs=2,
+        default=DEFAULT_FLIGHT_PATH_RANGE,
+        metavar=("LOW", "HIGH"),
+        help="The plausible true flight paths, in metres.",
+    )
+    parser.add_argument(
+        "--used-flight-path",
+        type=float,
+        default=DEFAULT_USED_FLIGHT_PATH,
+        help="The flight path the runs were converted to energy with, in metres.",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        templates, generator = candidate_templates(args.dictionary, args.candidates)
+    except (OSError, KeyError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    scales = scales_for(tuple(args.flight_path_range), args.used_flight_path)
+    print(f"{len(templates)} templates of {len(args.candidates)} candidates")
+
+    for path in args.segmentation:
+        with np.load(path) as data:
+            spectra = np.asarray(data["spectra_samples"], dtype=float)
+            errors = np.asarray(data["spectra_uncertainties"], dtype=float)
+            open_beam = np.asarray(data["open_beam"], dtype=bool)
+            edges = np.asarray(data["x_bins"], dtype=float)
+        centres = np.sqrt(edges[1:] * edges[:-1])
+        if centres.size != generator.centres.size:
+            print(f"Error: {path} is not on the generator's grid.", file=sys.stderr)
+            return 1
+        try:
+            estimate = estimate_scale(
+                spectra,
+                errors,
+                generator.centres,
+                templates,
+                scales=scales,
+                used_flight_path=args.used_flight_path,
+                skip=open_beam,
+            )
+        except ValueError as exc:
+            print(f"Error: {path}: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"\n{path.name}: scale {estimate.scale:.4f} ± {estimate.error:.4f}, "
+            f"flight path {estimate.flight_path:.3f} m"
+        )
+        for s in estimate.sections:
+            print(
+                f"  section {s['section']}: {s['scale']:.4f} ± {s['error']:.4f} "
+                f"({s['template']}, chi2 range {s['depth']})"
+            )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
