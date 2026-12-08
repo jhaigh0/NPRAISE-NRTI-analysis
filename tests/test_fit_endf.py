@@ -10,14 +10,14 @@ from typing import ClassVar
 
 import numpy as np
 
-from data_manipulation.broadening_cache import (
+from nrti_analysis.analysis.broadening_cache import (
     BroadeningKey,
     cache_path_for,
     clear_cache,
     load_cached_matrix,
     store_cached_matrix,
 )
-from data_manipulation.fit_endf import (
+from nrti_analysis.analysis.fit_endf import (
     DEFAULT_FLIGHT_PATH,
     DEFAULT_L2,
     DEFAULT_MODERATOR_DISTANCE,
@@ -40,8 +40,8 @@ from data_manipulation.fit_endf import (
     fit_regions,
     main,
 )
-from endf_database_util.local_endf import find_database_root
-from endf_database_util.templates import (
+from nrti_analysis.endf_data.local_endf import find_database_root
+from nrti_analysis.endf_data.templates import (
     ElementTemplate,
     TemplateSet,
     build_fine_templates,
@@ -407,7 +407,7 @@ class BroadeningCacheTests(unittest.TestCase):
 
     def test_the_cached_fit_gives_the_same_answer(self):
         """A fit with a warm cache gives the same answer as a cold one."""
-        from endf_database_util.templates import build_fine_templates
+        from nrti_analysis.endf_data.templates import build_fine_templates
 
         energies = np.geomspace(1.0, 200.0, 120)
         templates = build_fine_templates(["Co", "Cu"], energies, refinement=10)

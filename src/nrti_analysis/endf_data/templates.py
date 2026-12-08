@@ -16,7 +16,7 @@ energy grid, so a template is only rebuilt when one of those changes.
 
 Example::
 
-    from endf_database_util.templates import build_templates
+    from nrti_analysis.endf_data.templates import build_templates
 
     templates = build_templates(["Cu", "Zn"], energies)
     print(templates["Cu"].cross_section.max())

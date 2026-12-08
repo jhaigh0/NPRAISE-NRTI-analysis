@@ -8,25 +8,25 @@ from pathlib import Path
 
 import numpy as np
 
-from endf_database_util.local_endf import (
+from nrti_analysis.endf_data.local_endf import (
     LocalENDFDatabase,
     RMatrixParameters,
     find_database_root,
 )
-from endf_database_util.resonance import (
+from nrti_analysis.endf_data.resonance import (
     penetration_shift,
     phaseshift,
     total_cross_section,
     wave_number,
 )
-from endf_database_util.rmatrix import rmatrix_total_cross_section
+from nrti_analysis.endf_data.rmatrix import rmatrix_total_cross_section
 
 try:
     DATABASE_ROOT = find_database_root()
 except FileNotFoundError:
     DATABASE_ROOT = None
 
-KAERI_CACHE = Path(__file__).parent.parent / "endf_database_util" / ".cache" / "endf"
+KAERI_CACHE = Path(__file__).parent.parent / "src" / "nrti_analysis" / "endf_data" / ".cache" / "endf"
 
 
 def _load_kaeri(name):

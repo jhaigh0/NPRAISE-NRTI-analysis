@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from endf_database_util.endf_database import ENDFDatabase, TotalCrossSectionData
+from nrti_analysis.endf_data.endf_database import ENDFDatabase, TotalCrossSectionData
 
 
 class ENDFDatabaseTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class ENDFDatabaseTests(unittest.TestCase):
             )()
 
             with patch(
-                "endf_database_util.endf_database.urlopen", return_value=fake_response
+                "nrti_analysis.endf_data.endf_database.urlopen", return_value=fake_response
             ) as mocked_urlopen:
                 first = db.get_total_cross_section("Li6")
                 second = db.get_total_cross_section("Li6")

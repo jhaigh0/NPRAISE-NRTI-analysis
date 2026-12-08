@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from data_manipulation.fit_endf import (
+from nrti_analysis.analysis.fit_endf import (
     DEFAULT_FLIGHT_PATH,
     DEFAULT_MODERATOR_PULSE,
     DEFAULT_REBIN_WIDTH,
@@ -59,11 +59,11 @@ __all__ = [
 ]
 
 # The relative Gaussian width of the detector, measured with this model
-# by ``calibrate_resolution.py`` from the 60.29 eV resonance of the
+# by ``scripts/calibrate_resolution.py`` from the 60.29 eV resonance of the
 # ``Gold_Id`` foil, with the time-of-flight bin held at 1 us and the
 # moderator pulse at 400 ns (569 pixels, chi-squared per degree of
 # freedom 2.29). It differs from DEFAULT_DETECTOR_WIDTH of
-# :mod:`data_manipulation.fit_endf` (0.674 %), which was measured with
+# :mod:`nrti_analysis.analysis.fit_endf` (0.674 %), which was measured with
 # the resolution applied to the cross-section, and which belongs with
 # that model only.
 FORWARD_DETECTOR_WIDTH = 0.00775

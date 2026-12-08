@@ -1,3 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nrti-analysis"
+description = "Identify the elements in neutron resonance transmission imaging (NRTI) data."
+requires-python = ">=3.11"
+dynamic = ["version"]
+# The run dependencies (Mantid among them) come from conda, so none are
+# listed here; they are declared in pixi.toml.
+dependencies = []
+
+[project.scripts]
+nrti-classify = "nrti_analysis.analysis.classify_sections:main"
+
+[tool.hatch.version]
+path = "src/nrti_analysis/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nrti_analysis"]
+
 [tool.ruff]
 
 lint.ignore = ["BLE001"]

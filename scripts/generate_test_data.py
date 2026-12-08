@@ -1,11 +1,11 @@
 import numpy as np
+from find_empty_region import perform_nmf_on_workspace
 from mantid.simpleapi import ExtractSpectra
+from mix_workspaces import mix_random_samples_from_workspace_indexes
 from skimage.filters import threshold_otsu
 from sklearn.mixture import GaussianMixture
 
-from data_loading.load_and_normalise import load_and_process
-from data_manipulation.find_empty_region import perform_nmf_on_workspace
-from data_manipulation.mix_workspaces import mix_random_samples_from_workspace_indexes
+from nrti_analysis.loading.load_and_normalise import load_and_process
 
 
 def generate_test_data(

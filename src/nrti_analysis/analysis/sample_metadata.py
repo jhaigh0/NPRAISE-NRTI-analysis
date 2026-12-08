@@ -37,7 +37,7 @@ The two derived quantities that the fit needs are
 
 Example::
 
-    from data_manipulation.sample_metadata import load_metadata
+    from nrti_analysis.analysis.sample_metadata import load_metadata
 
     metadata = load_metadata("configs/standards_metadata.yaml")
     hav = metadata["Havar/Havar_5foils"]
@@ -184,7 +184,7 @@ class SampleMetadata:
             known. It is used for the Doppler broadening of the
             resonances, which depends on how fast the nuclei of the
             sample are moving. When it is not given the default of
-            :data:`~data_manipulation.fit_endf.DEFAULT_SAMPLE_TEMPERATURE`
+            :data:`~nrti_analysis.analysis.fit_endf.DEFAULT_SAMPLE_TEMPERATURE`
             is used.
         notes: Free text notes about the sample.
     """

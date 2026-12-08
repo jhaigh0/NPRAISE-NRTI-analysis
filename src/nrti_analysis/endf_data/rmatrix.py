@@ -172,7 +172,7 @@ def rmatrix_total_cross_section(
     ----------
     params : RMatrixParameters
         R-matrix resonance parameters, as returned by
-        :meth:`endf_database_util.local_endf.LocalENDFDatabase.resonance_parameters`.
+        :meth:`nrti_analysis.endf_data.local_endf.LocalENDFDatabase.resonance_parameters`.
     energies : numpy.ndarray
         Energies in eV at which to evaluate the cross-section.
 

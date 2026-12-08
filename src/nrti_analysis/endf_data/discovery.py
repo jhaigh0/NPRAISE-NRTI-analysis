@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from endf_database_util.local_endf import LocalENDFDatabase
+from nrti_analysis.endf_data.local_endf import LocalENDFDatabase
 
 # The energy range that the nGEM measurements cover. A nuclide that has no
 # resonance in this range leaves no trace in the spectrum, so it cannot be
@@ -104,7 +104,7 @@ def _natural_masses(symbol: str) -> list[int]:
     sample, so it is of no use as a candidate. The synthetic elements and
     the ones with no stable isotope are the ones that this removes.
     """
-    from endf_database_util.templates import element_isotopes
+    from nrti_analysis.endf_data.templates import element_isotopes
 
     try:
         return list(element_isotopes(symbol))
@@ -232,9 +232,9 @@ def _resonance_energies(parameters, low: float, high: float) -> np.ndarray:
     formalisms need different handling, so the dedicated helpers of the
     package are used for each of them.
     """
-    from endf_database_util.local_endf import RMatrixParameters
-    from endf_database_util.resonance import resonance_energies
-    from endf_database_util.rmatrix import rmatrix_resonance_energies
+    from nrti_analysis.endf_data.local_endf import RMatrixParameters
+    from nrti_analysis.endf_data.resonance import resonance_energies
+    from nrti_analysis.endf_data.rmatrix import rmatrix_resonance_energies
 
     if isinstance(parameters, RMatrixParameters):
         return np.asarray(

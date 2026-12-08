@@ -6,12 +6,12 @@ from typing import ClassVar
 
 import numpy as np
 
-from data_manipulation.fit_endf import (
+from nrti_analysis.analysis.fit_endf import (
     _simplex_from_stick,
     _stick_from_simplex,
     fit_region,
 )
-from data_manipulation.sample_metadata import (
+from nrti_analysis.analysis.sample_metadata import (
     ELEMENT_DENSITIES,
     SampleMetadata,
     atomic_mass,
@@ -203,7 +203,7 @@ class FixedAmountFitTests(unittest.TestCase):
                 },
             )()
 
-        from endf_database_util.templates import TemplateSet
+        from nrti_analysis.endf_data.templates import TemplateSet
 
         return TemplateSet(
             templates={"Cu": make("Cu", sigma_a), "Zn": make("Zn", sigma_b)},

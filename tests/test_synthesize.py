@@ -6,8 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-from data_manipulation.dictionary import Dictionary, DictionaryEntry
-from data_manipulation.synthesize import (
+from nrti_analysis.analysis.dictionary import Dictionary, DictionaryEntry
+from nrti_analysis.analysis.synthesize import (
     DEFAULT_CORRECTION_WINDOW,
     DEFAULT_FLUX_PATH,
     SynthesisConfig,

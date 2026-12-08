@@ -1,6 +1,6 @@
 """Fit a measured region against the local ENDF database.
 
-This is the theoretical counterpart of :mod:`data_manipulation.fit_abundances`.
+This is the theoretical counterpart of :mod:`nrti_analysis.analysis.fit_abundances`.
 Where that module fits a measured spectrum against a dictionary of *measured*
 spectra, this one fits it against cross-section templates reconstructed from
 the ENDF evaluation of each element.
@@ -24,7 +24,7 @@ broadening of the templates is fitted alongside the compositions.
 
 Example::
 
-    from data_manipulation.fit_endf import fit_region
+    from nrti_analysis.analysis.fit_endf import fit_region
 
     result = fit_region(profile, ["Cu", "Zn"])
     print(result.dominant, result.fractions)
@@ -44,7 +44,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.signal import fftconvolve
 
-from endf_database_util.templates import (
+from nrti_analysis.endf_data.templates import (
     TemplateSet,
     build_fine_isotope_templates,
     build_fine_templates,
@@ -74,7 +74,7 @@ __all__ = [
 # The relative energy resolutions that are tried when fitting.
 #
 # The resolution of the instrument has been MEASURED, from the gold
-# foil standard (see `calibrate_resolution.py`), so it does not have to
+# foil standard (see `scripts/calibrate_resolution.py`), so it does not have to
 # be guessed. What is left over after the known terms - the
 # time-of-flight binning and the analysis grid - is the detector's own
 # resolution, and that is the single number that is fitted.
@@ -2469,7 +2469,7 @@ def _load_workspaces(
     """
     from mantid.simpleapi import Load
 
-    from data_loading.load_and_normalise import (
+    from nrti_analysis.loading.load_and_normalise import (
         average_spectrum,
         combine_conversions,
         convert_TOF_to_energy,
@@ -2877,7 +2877,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 1
         try:
-            from endf_database_util.discovery import scan_database
+            from nrti_analysis.endf_data.discovery import scan_database
 
             discovered = scan_database(args.min_energy, args.max_energy)
         except (FileNotFoundError, OSError, ValueError) as exc:

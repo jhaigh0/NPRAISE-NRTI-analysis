@@ -7,30 +7,30 @@ from pathlib import Path
 import numpy as np
 from scipy import ndimage
 
-from data_manipulation.fit_abundances import _load_spectra
-from data_manipulation.segmentation import (
+from nrti_analysis.analysis.fit_abundances import _load_spectra
+from nrti_analysis.analysis.segmentation import (
     BOUNDARY,
     DARK,
     RegionSpectrum,
     SegmentationConfig,
-    find_mixtures,
-    group_sections,
-    has_dips,
-    map_pixels,
-    pixel_separation,
-    section_map,
     absorb_small_regions,
     as_image,
     beam_mask,
     compare_spectra,
     compare_thickness,
+    find_mixtures,
+    group_sections,
+    has_dips,
     lies_between,
     majority_filter,
+    map_pixels,
     mixture_fit,
     open_level,
     penumbra_mask,
+    pixel_separation,
     pseudo_counts,
     save_segmentation,
+    section_map,
     segment,
     segment_normalised,
     signal_directions,
@@ -454,7 +454,7 @@ class WorkspaceTests(unittest.TestCase):
     def test_a_workspace_is_arranged_by_detector_id(self):
         from mantid.simpleapi import CreateWorkspace, LoadInstrument
 
-        from data_manipulation.segmentation import workspace_counts
+        from nrti_analysis.analysis.segmentation import workspace_counts
 
         n = 128 * 128
         values = np.repeat(np.arange(n, dtype=float), 2)

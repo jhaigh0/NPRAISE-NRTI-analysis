@@ -343,7 +343,7 @@ def build_dictionary_from_selections(
 
     from mantid.simpleapi import Load
 
-    from data_loading.load_and_normalise import (
+    from nrti_analysis.loading.load_and_normalise import (
         average_spectrum,
         combine_conversions,
         convert_TOF_to_energy,

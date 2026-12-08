@@ -5,16 +5,19 @@ rather than the default one. They are skipped when it is not installed,
 so that the default environment can still run the whole suite.
 """
 
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
 try:
     import torch
 
-    from train_cnn import build_model, load_model, predict, save_model
+    from nrti_analysis.analysis.cnn import build_model, load_model, predict, save_model
 
     HAS_TORCH = True
 except ImportError:  # pragma: no cover - depends on the environment
@@ -104,7 +107,7 @@ class MixtureDatasetTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        from data_manipulation.synthesize import SyntheticGenerator
+        from nrti_analysis.analysis.synthesize import SyntheticGenerator
         from tests.test_synthesize import _make_dictionary
 
         cls._tmp = tempfile.TemporaryDirectory()
@@ -271,7 +274,7 @@ class EnsembleTests(unittest.TestCase):
     """Tests for averaging several networks."""
 
     def setUp(self):
-        from train_cnn import Ensemble
+        from nrti_analysis.analysis.cnn import Ensemble
 
         self.classes = ["Ag", "Au", "Cu"]
         self.members = []
@@ -284,7 +287,7 @@ class EnsembleTests(unittest.TestCase):
         self.spectra = np.random.default_rng(0).uniform(0.5, 1.0, size=(4, 64))
 
     def test_the_probabilities_are_the_mean_of_the_members(self):
-        from train_cnn import member_probabilities
+        from nrti_analysis.analysis.cnn import member_probabilities
 
         each = member_probabilities(self.ensemble, self.spectra)
         self.assertEqual(each.shape, (3, 4, 3))
@@ -295,7 +298,7 @@ class EnsembleTests(unittest.TestCase):
             np.testing.assert_allclose(probabilities, alone, atol=1.0e-7)
 
     def test_the_ensemble_survives_saving(self):
-        from train_cnn import Ensemble
+        from nrti_analysis.analysis.cnn import Ensemble
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "ensemble.pt"
@@ -310,13 +313,13 @@ class EnsembleTests(unittest.TestCase):
         np.testing.assert_allclose(before, after, atol=1.0e-6)
 
     def test_a_single_network_has_no_spread(self):
-        from train_cnn import member_probabilities
+        from nrti_analysis.analysis.cnn import member_probabilities
 
         each = member_probabilities(self.members[0], self.spectra)
         self.assertEqual(each.shape, (1, 4, 3))
 
     def test_the_members_must_match(self):
-        from train_cnn import Ensemble
+        from nrti_analysis.analysis.cnn import Ensemble
 
         with self.assertRaises(ValueError):
             Ensemble([])
@@ -329,7 +332,7 @@ class FeatureTests(unittest.TestCase):
     """Tests for what the network reads."""
 
     def test_the_depth_of_a_mixture_is_the_sum_of_its_parts(self):
-        from train_cnn import _features
+        from nrti_analysis.analysis.cnn import _features
 
         rng = np.random.default_rng(0)
         a = np.exp(-rng.uniform(0.0, 1.0, 50))
@@ -340,13 +343,13 @@ class FeatureTests(unittest.TestCase):
         np.testing.assert_allclose(mixture, mixture[0], atol=1.0e-10)
 
     def test_a_black_bin_is_clipped(self):
-        from train_cnn import _features
+        from nrti_analysis.analysis.cnn import _features
 
         spectra = np.array([[1.0, 1.0, 0.0, 1.0, 1.0]])
         self.assertTrue(np.all(np.isfinite(_features(spectra, "depth"))))
 
     def test_an_unknown_kind_raises(self):
-        from train_cnn import _features
+        from nrti_analysis.analysis.cnn import _features
 
         with self.assertRaises(ValueError):
             _features(np.ones((1, 4)), "cross-section")
@@ -354,7 +357,7 @@ class FeatureTests(unittest.TestCase):
             build_model(2, 64, pool=8, features="cross-section")
 
     def test_the_kind_survives_saving_and_is_used(self):
-        from train_cnn import _features
+        from nrti_analysis.analysis.cnn import _features
 
         model = build_model(2, 64, pool=8, features="depth")
         with tempfile.TemporaryDirectory() as tmp:
@@ -380,7 +383,7 @@ class ClassifySectionsTests(unittest.TestCase):
     """Tests for classifying the sections of a segmentation."""
 
     def test_open_beam_is_not_classified(self):
-        from classify_sections import classify_sections
+        from nrti_analysis.analysis.classify_sections import classify_sections
 
         torch.manual_seed(0)
         classes = ["Ag", "Au"]

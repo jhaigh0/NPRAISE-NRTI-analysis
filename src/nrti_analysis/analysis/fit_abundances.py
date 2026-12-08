@@ -1,6 +1,6 @@
 """Fit the abundances of known components in a measured spectrum.
 
-Given a :class:`~data_manipulation.dictionary.Dictionary` of known spectra, a
+Given a :class:`~nrti_analysis.analysis.dictionary.Dictionary` of known spectra, a
 measured spectrum is explained as a non-negative combination of those entries.
 The coefficients are the abundances of each known component, and the part of
 the spectrum the dictionary cannot explain is the residual.
@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import nnls
 
-from data_manipulation.dictionary import Dictionary
+from nrti_analysis.analysis.dictionary import Dictionary
 
 __all__ = [
     "FitResult",
@@ -222,7 +222,7 @@ def build_dictionary_from_files(paths: list[str | Path]) -> Dictionary:
     Returns:
         The built dictionary.
     """
-    from data_manipulation.dictionary import build_dictionary_from_files as build
+    from nrti_analysis.analysis.dictionary import build_dictionary_from_files as build
 
     return build(paths)
 

@@ -11,7 +11,7 @@ its median and the model has to be put on the same scale.
 
 Run it with:
 
-    python verify_standards.py
+    python scripts/verify_standards.py
 """
 
 import json
@@ -21,19 +21,20 @@ import time
 
 import numpy as np
 
-from data_manipulation.fit_endf import (
+from nrti_analysis.analysis.fit_endf import (
     DEFAULT_BROADENINGS,
     DEFAULT_DETECTOR_WIDTHS,
     DEFAULT_SAMPLE_TEMPERATURE,
     _load_workspaces,
     fit_region,
 )
-from data_manipulation.sample_metadata import load_metadata
-from endf_database_util.templates import build_fine_templates
+from nrti_analysis.analysis.sample_metadata import load_metadata
+from nrti_analysis.endf_data.templates import build_fine_templates
 
 # Where the measured standards live.
 BASE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
+    "..",
     "..",
     "NPRAISE - standards",
     "NPRAISE - standards",

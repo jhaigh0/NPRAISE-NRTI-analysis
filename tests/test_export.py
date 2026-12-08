@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 
 import numpy as np
 
-from data_loading.export import export_data_to_np_format
+from nrti_analysis.loading.export import export_data_to_np_format
 
 
 class MockWorkspace:

@@ -1,7 +1,6 @@
 import numpy as np
+from mix_workspaces import get_grid_dimensions
 from sklearn.decomposition import NMF, PCA
-
-from data_manipulation.mix_workspaces import get_grid_dimensions
 
 
 def generate_threshhold_mask_percentage(ws, threshold: float):

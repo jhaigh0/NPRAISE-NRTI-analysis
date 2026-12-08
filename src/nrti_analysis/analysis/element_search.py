@@ -2,7 +2,7 @@
 
 A CNN only knows the elements it was trained on. This search tries every
 candidate element with a resonance in range (by default the 59 of
-:data:`~data_manipulation.energy_calibration.ALL_CANDIDATES`), so it can
+:data:`~nrti_analysis.analysis.energy_calibration.ALL_CANDIDATES`), so it can
 find an element nobody expected, such as the Hf in a piece of Zr.
 
 The spectrum is fitted in log transmission, where the absorption of the
@@ -16,7 +16,7 @@ elements of a sample adds::
   trends. Without it, elements with no dips in range (Bi, Cd) get picked
   to bend the background.
 - ``T_j`` is the ENDF transmission of an element at one of a few
-  thicknesses (:func:`~data_manipulation.energy_calibration.element_templates`),
+  thicknesses (:func:`~nrti_analysis.analysis.energy_calibration.element_templates`),
   broadened like the measurement. A thin and a thick template differ in
   shape (black dips saturate), so the thickness closest in shape is used.
 - ``k_j`` scales the template's optical depth and must be positive.
@@ -52,12 +52,12 @@ Limitations:
   is not exact; use the search to say which elements, not how much.
 
 The spectrum must be on the true energy axis: find the run's scale with
-:mod:`data_manipulation.energy_calibration` first (this module's command
+:mod:`nrti_analysis.analysis.energy_calibration` first (this module's command
 line does).
 
 Example::
 
-    pixi run python -m data_manipulation.element_search \\
+    pixi run python -m nrti_analysis.analysis.element_search \\
         --segmentation regions.npz
 """
 
@@ -72,7 +72,7 @@ from pathlib import Path
 
 import numpy as np
 
-from data_manipulation.energy_calibration import (
+from nrti_analysis.analysis.energy_calibration import (
     ALL_CANDIDATES,
     DEFAULT_FLIGHT_PATH_RANGE,
     DEFAULT_USED_FLIGHT_PATH,
@@ -205,7 +205,7 @@ def search_elements(
         uncertainty: The standard error of each bin.
         centres: The bin centres, in eV.
         templates: Transmissions on the same bins, keyed ``'Symbol@...'``
-            (as :func:`~data_manipulation.energy_calibration.element_templates`
+            (as :func:`~nrti_analysis.analysis.energy_calibration.element_templates`
             gives); the symbol is the part before ``@``. Several keys of
             one element are alternative thicknesses, and at most one of
             them is used.

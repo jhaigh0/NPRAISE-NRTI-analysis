@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from data_manipulation.energy_calibration import (
+from nrti_analysis.analysis.energy_calibration import (
     DEFAULT_USED_FLIGHT_PATH,
     element_templates,
     estimate_scale,
@@ -132,7 +132,7 @@ class ScaleRangeTests(unittest.TestCase):
 
 class TemplateTests(unittest.TestCase):
     def test_each_element_gets_several_thicknesses(self):
-        from data_manipulation.synthesize import SyntheticGenerator
+        from nrti_analysis.analysis.synthesize import SyntheticGenerator
         from tests.test_synthesize import _make_dictionary
 
         with tempfile.TemporaryDirectory() as tmp:

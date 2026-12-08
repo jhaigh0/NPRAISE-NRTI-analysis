@@ -1,7 +1,7 @@
 """Identify the element of each section found by the segmentation.
 
-The sections come from :mod:`data_manipulation.segmentation`, and each one
-that has resonance dips is passed to a CNN trained by ``train_cnn.py``.
+The sections come from :mod:`nrti_analysis.analysis.segmentation`, and each one
+that has resonance dips is passed to a CNN trained by ``scripts/train_cnn.py``.
 Sections flagged ``open_beam`` (no dips: open beam, or an even absorber
 such as a holder) have nothing to identify and are skipped.
 
@@ -10,7 +10,7 @@ of the elements it was trained on. A section of anything else gets the
 nearest of those, often with a high probability, so check the answer
 against the spectrum.
 
-A multi-label CNN (``train_cnn.py --max-elements 2``) says yes or no to
+A multi-label CNN (``scripts/train_cnn.py --max-elements 2``) says yes or no to
 each element on its own, so a section can come out as ``Gd+Ta``, or as
 ``none`` when no element passes the threshold.
 
@@ -21,16 +21,16 @@ leaves the layer, which is classified on its own (:func:`find_layers`).
 
 With ``--search``, each section is also searched for its elements by a
 greedy fit of the ENDF templates of every candidate element
-(:mod:`data_manipulation.element_search`). Unlike the CNN, the search is
+(:mod:`nrti_analysis.analysis.element_search`). Unlike the CNN, the search is
 not limited to the elements the network was trained on, so the two
 together give a second opinion: the search for what is there, the CNN to
 confirm the elements it knows.
 
 Example::
 
-    pixi run python -m data_manipulation.segmentation \\
+    pixi run python -m nrti_analysis.analysis.segmentation \\
         --sample sample.nxs --empty empty.nxs --output regions.npz
-    pixi run -e ml python classify_sections.py \\
+    pixi run -e ml nrti-classify \\
         --segmentation regions.npz --model cnn.pt
 """
 
@@ -44,7 +44,9 @@ from pathlib import Path
 
 import numpy as np
 
-from data_manipulation.energy_calibration import (
+from nrti_analysis.analysis.cnn import load_model, member_probabilities, predict
+from nrti_analysis.analysis.element_search import search_sections
+from nrti_analysis.analysis.energy_calibration import (
     ALL_CANDIDATES,
     DEFAULT_FLIGHT_PATH_RANGE,
     DEFAULT_USED_FLIGHT_PATH,
@@ -53,8 +55,6 @@ from data_manipulation.energy_calibration import (
     rescale,
     scales_for,
 )
-from data_manipulation.element_search import search_sections
-from train_cnn import load_model, member_probabilities, predict
 
 
 def _combine(values: np.ndarray, variances: np.ndarray, binning: int):
@@ -249,7 +249,7 @@ def classify_sections(
     The network was trained on ENDF energies, so a run converted with the
     wrong flight path must be moved to the true energy axis first:
     ``energy_scale`` is the recorded energy over the true one (see
-    :mod:`data_manipulation.energy_calibration`).
+    :mod:`nrti_analysis.analysis.energy_calibration`).
 
     With ``layers``, a section that is another section with something on
     top (:func:`find_layers`) also has the layer on its own classified,
@@ -368,7 +368,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--segmentation", required=True, nargs="+", type=Path, help="The segmentation .npz files."
     )
-    parser.add_argument("--model", required=True, type=Path, help="The network from train_cnn.py.")
+    parser.add_argument("--model", required=True, type=Path, help="The network from scripts/train_cnn.py.")
     parser.add_argument("--output", type=Path, default=None, help="A JSON file of the results.")
     parser.add_argument(
         "--threshold",

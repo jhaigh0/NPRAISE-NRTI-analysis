@@ -5,6 +5,7 @@ definition so that no large binary fixtures need to be stored in the repo.
 """
 
 import io
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -17,6 +18,8 @@ from mantid.simpleapi import (
     LoadInstrument,
     SaveNexus,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import generate_training_data as gtd
 

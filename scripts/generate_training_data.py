@@ -5,18 +5,18 @@ For every workspace listed in the configuration file this script:
 
 1. Loads the full detector workspace and converts its spectra from TOF to
    energy using
-   :func:`data_loading.load_and_normalise.convert_TOF_to_energy`.
+   :func:`nrti_analysis.loading.load_and_normalise.convert_TOF_to_energy`.
 2. For each *selection region* of the workspace, loads the selection
    workspace (a cropped region of the detector holding a single isotope, a mix
    of isotopes, or background only) and samples summed spectra from it with
-   :func:`data_manipulation.generate_test_data.generate_test_data_from_selection_workspace`,
+   :func:`generate_test_data.generate_test_data_from_selection_workspace`,
    once for every requested ``n_samples`` value. A region may instead be a
    mixture of several other regions, given by a ``mix`` list.
 3. Saves the result to a ``.npz`` file ready for training.
 
 Example::
 
-    python generate_training_data.py \\
+    python scripts/generate_training_data.py \\
         --config configs/example_training_data.yaml \\
         --n-sets 10 \\
         --n-samples 10 20 50 100 \\
@@ -34,20 +34,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from generate_test_data import (
+    generate_test_data_from_mixed_parts,
+)
 from mantid.simpleapi import Load
 
-from data_loading.export import save_sampled_data_to_np_format
-from data_loading.load_and_normalise import convert_TOF_to_energy_at_l2_values
-from data_loading.workspace_config import (
+from nrti_analysis.loading.export import save_sampled_data_to_np_format
+from nrti_analysis.loading.load_and_normalise import convert_TOF_to_energy_at_l2_values
+from nrti_analysis.loading.workspace_config import (
     ConfigError,
     SelectionEntry,
     TrainingConfig,
     WorkspaceEntry,
     first_not_none,
     load_config,
-)
-from data_manipulation.generate_test_data import (
-    generate_test_data_from_mixed_parts,
 )
 
 DEFAULT_L2 = 0.6

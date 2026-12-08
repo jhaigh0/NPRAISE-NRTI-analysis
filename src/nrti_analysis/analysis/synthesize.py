@@ -7,7 +7,7 @@ not enough to train a network and not enough to cover the compositions
 that matter.
 
 This module generates spectra from theory instead. The physics is the
-forward model of :mod:`data_manipulation.forward_model`:
+forward model of :mod:`nrti_analysis.analysis.forward_model`:
 
 .. math::
 
@@ -37,7 +37,7 @@ classifier cannot rely on them:
 
 Example::
 
-    from data_manipulation.synthesize import (
+    from nrti_analysis.analysis.synthesize import (
         SyntheticGenerator,
         SynthesisConfig,
     )
@@ -56,8 +56,8 @@ from pathlib import Path
 
 import numpy as np
 
-from data_manipulation.dictionary import Dictionary
-from data_manipulation.fit_endf import (
+from nrti_analysis.analysis.dictionary import Dictionary
+from nrti_analysis.analysis.fit_endf import (
     DEFAULT_FLIGHT_PATH,
     DEFAULT_MODERATOR_PULSE,
     DEFAULT_REBIN_WIDTH,
@@ -65,14 +65,14 @@ from data_manipulation.fit_endf import (
     DEFAULT_TIME_BIN,
     _broaden_with_sigmas,
 )
-from data_manipulation.forward_model import (
+from nrti_analysis.analysis.forward_model import (
     FORWARD_DETECTOR_WIDTH,
     doppler_broaden,
     instrument_resolution,
     log_step,
     resolve_transmission,
 )
-from endf_database_util.templates import (
+from nrti_analysis.endf_data.templates import (
     TemplateSet,
     build_fine_templates,
 )

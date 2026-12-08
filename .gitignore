@@ -1,5 +1,5 @@
 __pycache__/
-endf_database_util/.cache/*
+src/nrti_analysis/endf_data/.cache/*
 .cache/
 .vscode/*
 verify_standards.json

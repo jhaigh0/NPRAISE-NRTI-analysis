@@ -4,7 +4,7 @@
 # (or inside) the data it describes.
 #
 # Usage:
-#   python generate_training_data.py --config configs/example_training_data.yaml \
+#   python scripts/generate_training_data.py --config configs/example_training_data.yaml \
 #       --n-sets 10 --n-samples 10 20 50 100 --noise 0.1 --l2 0.6
 
 defaults:

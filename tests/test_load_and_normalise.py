@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 from mantid.simpleapi import CreateWorkspace
 
-from data_loading.load_and_normalise import (
+from nrti_analysis.loading.load_and_normalise import (
     average_spectrum,
     combine_conversions,
     sum_then_divide,

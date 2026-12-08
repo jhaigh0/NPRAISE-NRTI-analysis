@@ -2,7 +2,7 @@ version: 7
 platforms:
 - name: linux-64
   virtual-packages:
-  - __unix=0=0
+  - __unix=0
   - __linux=4.18
   - __glibc=2.28
   - __archspec=0=x86_64
@@ -417,6 +417,7 @@ environments:
       - conda: https://conda.anaconda.org/mantid/linux-64/mantid-7.0.0-np21py313h3d67945_0.conda
       - conda: https://conda.anaconda.org/mantid/linux-64/mantidqt-7.0.0-py313hf47c1b5_0.conda
       - conda: https://conda.anaconda.org/mantid/linux-64/mantidworkbench-7.0.0-py313h1a5b362_0.conda
+      - pypi: ./
       - pypi: git+https://github.com/paulromano/endf-python.git#3ace536513f1532aa83f8072b1b28a9f806c2c02
       - pypi: https://files.pythonhosted.org/packages/8f/5e/f1e1dd319e35e962a4e00b33150a8868b6329cc1d19fd533436ba5488f09/uncertainties-3.2.3-py3-none-any.whl
       win-64:
@@ -709,6 +710,7 @@ environments:
       - conda: https://conda.anaconda.org/mantid/win-64/mantid-7.0.0-np21py313h610c03c_0.conda
       - conda: https://conda.anaconda.org/mantid/win-64/mantidqt-7.0.0-py313h3d1cf64_0.conda
       - conda: https://conda.anaconda.org/mantid/win-64/mantidworkbench-7.0.0-py313hbff3b42_0.conda
+      - pypi: ./
       - pypi: git+https://github.com/paulromano/endf-python.git#3ace536513f1532aa83f8072b1b28a9f806c2c02
       - pypi: https://files.pythonhosted.org/packages/8f/5e/f1e1dd319e35e962a4e00b33150a8868b6329cc1d19fd533436ba5488f09/uncertainties-3.2.3-py3-none-any.whl
   ml:
@@ -1134,6 +1136,7 @@ environments:
       - conda: https://conda.anaconda.org/mantid/linux-64/mantid-7.0.0-np21py313h3d67945_0.conda
       - conda: https://conda.anaconda.org/mantid/linux-64/mantidqt-7.0.0-py313hf47c1b5_0.conda
       - conda: https://conda.anaconda.org/mantid/linux-64/mantidworkbench-7.0.0-py313h1a5b362_0.conda
+      - pypi: ./
       - pypi: git+https://github.com/paulromano/endf-python.git#3ace536513f1532aa83f8072b1b28a9f806c2c02
       - pypi: https://files.pythonhosted.org/packages/8f/5e/f1e1dd319e35e962a4e00b33150a8868b6329cc1d19fd533436ba5488f09/uncertainties-3.2.3-py3-none-any.whl
       win-64:
@@ -1439,6 +1442,7 @@ environments:
       - conda: https://conda.anaconda.org/mantid/win-64/mantid-7.0.0-np21py313h610c03c_0.conda
       - conda: https://conda.anaconda.org/mantid/win-64/mantidqt-7.0.0-py313h3d1cf64_0.conda
       - conda: https://conda.anaconda.org/mantid/win-64/mantidworkbench-7.0.0-py313hbff3b42_0.conda
+      - pypi: ./
       - pypi: git+https://github.com/paulromano/endf-python.git#3ace536513f1532aa83f8072b1b28a9f806c2c02
       - pypi: https://files.pythonhosted.org/packages/8f/5e/f1e1dd319e35e962a4e00b33150a8868b6329cc1d19fd533436ba5488f09/uncertainties-3.2.3-py3-none-any.whl
 packages:
@@ -15617,6 +15621,9 @@ packages:
   license: GPL-3.0-or-later
   size: 1466087
   timestamp: 1793236401528
+- pypi: ./
+  name: nrti-analysis
+  requires_python: '>=3.11'
 - pypi: git+https://github.com/paulromano/endf-python.git#3ace536513f1532aa83f8072b1b28a9f806c2c02
   name: endf
   version: 0.1.13.dev6+g3ace53651

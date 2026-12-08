@@ -11,8 +11,8 @@ of area:
 
 This module finds those areas and sums the counts of each one, so that
 each region's transmission can be handed to the identification step
-(:mod:`data_manipulation.fit_abundances` or
-:mod:`data_manipulation.fit_endf`).
+(:mod:`nrti_analysis.analysis.fit_abundances` or
+:mod:`nrti_analysis.analysis.fit_endf`).
 
 Why not plain NMF on the normalised data
 -----------------------------------------
@@ -77,7 +77,7 @@ Example::
 
 or, from the command line::
 
-    pixi run python -m data_manipulation.segmentation \\
+    pixi run python -m nrti_analysis.analysis.segmentation \\
         --sample sample.nxs --empty empty.nxs --output regions.npz \\
         --plot regions.png
 
@@ -90,9 +90,9 @@ from __future__ import annotations
 import argparse
 import sys
 import warnings
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
 
 import numpy as np
 from scipy import ndimage
@@ -624,7 +624,7 @@ def sum_region(
     """Sum both runs over a region and divide, with Poisson errors.
 
     This is the numpy equivalent of
-    :func:`data_loading.load_and_normalise.sum_then_divide`: the ratio of
+    :func:`nrti_analysis.loading.load_and_normalise.sum_then_divide`: the ratio of
     the summed counts, not the mean of the per-pixel ratios. The ratio is
     divided by ``exposure``, the exposure of the sample run relative to the
     empty run.
@@ -1676,9 +1676,8 @@ def workspace_counts(ws) -> tuple[np.ndarray, tuple[int, int], np.ndarray]:
 
 def _by_detector(ws, values: np.ndarray) -> tuple[np.ndarray, tuple[int, int]]:
     """Put one row of values per workspace index into detector order."""
-    from data_manipulation.mix_workspaces import get_grid_dimensions
-
-    rows, cols = get_grid_dimensions(ws)
+    bank = ws.getInstrument().getComponentByName("main-detector-bank")
+    rows, cols = bank.ypixels(), bank.xpixels()
     detector_to_index = ws.getDetectorIDToWorkspaceIndexMap(True, True)
     image = np.zeros((rows * cols, values.shape[1]))
     for detector_id, index in detector_to_index.items():
@@ -1692,7 +1691,7 @@ def load_normalised(path: str | Path, l2: float = 0.63):
 
     The map is converted from time of flight with the same conversion as
     the dictionary and the selections
-    (:func:`data_loading.load_and_normalise.convert_TOF_to_energy`). A map
+    (:func:`nrti_analysis.loading.load_and_normalise.convert_TOF_to_energy`). A map
     that is already in energy is used as it is.
 
     Returns:
@@ -1701,7 +1700,7 @@ def load_normalised(path: str | Path, l2: float = 0.63):
     """
     from mantid.simpleapi import Load
 
-    from data_loading.load_and_normalise import convert_TOF_to_energy
+    from nrti_analysis.loading.load_and_normalise import convert_TOF_to_energy
 
     ws = Load(Filename=str(path), OutputWorkspace="normalised_map")
     if ws.getAxis(0).getUnit().unitID() == "TOF":

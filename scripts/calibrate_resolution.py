@@ -37,7 +37,7 @@ a grid search and a local refinement rather than with a general
 optimiser. That makes it possible to fit every pixel at once, which is
 what keeps the whole scan quick.
 
-The model is the forward model of :mod:`data_manipulation.forward_model`:
+The model is the forward model of :mod:`nrti_analysis.analysis.forward_model`:
 the cross-section is Doppler-broadened, put through the transmission
 law, and the resolution of the instrument is applied to the
 transmission. An earlier version of this script smoothed the
@@ -47,7 +47,7 @@ is wrong for a foil this thick, and it reported a detector width of
 
 Run it with:
 
-    python calibrate_resolution.py
+    python scripts/calibrate_resolution.py
 """
 
 import json
@@ -55,24 +55,24 @@ import os
 
 import numpy as np
 
-from data_manipulation.fit_endf import (
+from nrti_analysis.analysis.fit_endf import (
     DEFAULT_FLIGHT_PATH,
     DEFAULT_MODERATOR_PULSE,
-    DEFAULT_REBIN_WIDTH,
     DEFAULT_SAMPLE_TEMPERATURE,
     DEFAULT_TIME_BIN,
     _doppler_resolution,
     _rebin_resolution,
 )
-from data_manipulation.forward_model import (
+from nrti_analysis.analysis.forward_model import (
     doppler_broaden,
     instrument_resolution,
     resolve_transmission,
 )
-from endf_database_util.templates import build_fine_templates
+from nrti_analysis.endf_data.templates import build_fine_templates
 
 EXAMPLE_DATA = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
+    "..",
     "..",
     "example-data",
 )
@@ -199,7 +199,7 @@ def build_table(
     """The model transmission of the probe for every density of the grid.
 
     The model is the forward model of
-    :mod:`data_manipulation.forward_model`: the Doppler-broadened
+    :mod:`nrti_analysis.analysis.forward_model`: the Doppler-broadened
     cross-section goes into the transmission law on the fine grid, and
     the resolution of the instrument is applied to the transmission
     that comes out. Smoothing the cross-section first, as an earlier

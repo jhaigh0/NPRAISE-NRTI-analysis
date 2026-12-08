@@ -7,7 +7,7 @@
 # Paths are resolved relative to this file.
 #
 # Usage:
-#   python -m data_manipulation.build_dictionary \
+#   python -m nrti_analysis.analysis.build_dictionary \
 #       --config configs/example_dictionary.yaml \
 #       --output dictionary.npz
 

@@ -17,7 +17,7 @@ Supported formalisms
 - LRF=3 Reich-Moore
 
 The R-matrix formalism (LRF=7) is parsed by
-:mod:`endf_database_util.local_endf` but is not reconstructed here; the
+:mod:`nrti_analysis.endf_data.local_endf` but is not reconstructed here; the
 R-matrix resonance *energies* are still available for template matching.
 """
 
@@ -650,7 +650,7 @@ def total_cross_section(
     ----------
     params : ResonanceParameters
         Resolved resonance parameters, as returned by
-        :meth:`endf_database_util.local_endf.LocalENDFDatabase.resonance_parameters`.
+        :meth:`nrti_analysis.endf_data.local_endf.LocalENDFDatabase.resonance_parameters`.
     energies : numpy.ndarray
         Energies in eV at which to evaluate the cross-section.
 

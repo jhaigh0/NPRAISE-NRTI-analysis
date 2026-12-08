@@ -8,7 +8,7 @@ The entries can be built from either of two sources:
   of the detector. This is the usual route, and it means a dictionary can be
   built for an element without first generating any training data for it.
 * **generated data files** - the ``.npz`` files written by
-  ``generate_training_data.py``.
+  ``scripts/generate_training_data.py``.
 
 Both routes give the same dictionary, because both use measured data.
 
@@ -32,7 +32,7 @@ Example configuration::
 
 Usage::
 
-    python -m data_manipulation.build_dictionary \\
+    python -m nrti_analysis.analysis.build_dictionary \\
         --config dictionary.yaml \\
         --output dictionary.npz
 """
@@ -48,7 +48,7 @@ from typing import Any
 
 import yaml
 
-from data_manipulation.dictionary import (
+from nrti_analysis.analysis.dictionary import (
     Dictionary,
     SelectionSpec,
     build_dictionary_from_files,

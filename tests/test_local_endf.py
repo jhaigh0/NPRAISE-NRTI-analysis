@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from endf_database_util.local_endf import (
+from nrti_analysis.endf_data.local_endf import (
     LocalENDFDatabase,
     ResonanceParameters,
     RMatrixParameters,

@@ -1,6 +1,6 @@
 # Synthetic spectra from the ENDF cross-sections
 
-A summary of [`data_manipulation/synthesize.py`](../data_manipulation/synthesize.py):
+A summary of [`src/nrti_analysis/analysis/synthesize.py`](../src/nrti_analysis/analysis/synthesize.py):
 what it generates, how, and what it is for.
 
 ---
@@ -29,7 +29,7 @@ T(E) = R ⊗ exp(-Σᵢ Nᵢ σ̃ᵢ(E))
 ```
 
 where `R` is the resolution of the instrument. The physics lives in
-[`forward_model.py`](../data_manipulation/forward_model.py).
+[`forward_model.py`](../src/nrti_analysis/analysis/forward_model.py).
 
 The resolution acts on the **transmission**, not on the cross-section.
 Each neutron in a time bin is transmitted with the probability for its
@@ -45,7 +45,7 @@ The synthetic spectrum is that transmission, scaled to the brightness
 of the element, with a background floor and the noise of the
 measurement. The noise follows the shape of the neutron flux, taken
 from the empty-beam run 26225
-([`open_beam_flux.npz`](../data_manipulation/open_beam_flux.npz)),
+([`open_beam_flux.npz`](../src/nrti_analysis/analysis/open_beam_flux.npz)),
 which falls by a factor of about twenty from 1 eV to 500 eV, and both
 the sample and the empty-beam runs are Poisson counts.
 
@@ -79,7 +79,7 @@ rather than like the cross-sections:
 The instrument resolution is the quadrature sum of the time-of-flight
 binning, the moderator pulse, the rebinning and the detector. The
 detector width is 0.775 % (`FORWARD_DETECTOR_WIDTH`), calibrated with
-this model by `calibrate_resolution.py` on the 60.29 eV resonance of
+this model by `scripts/calibrate_resolution.py` on the 60.29 eV resonance of
 gold. The fitting code in [`fit_endf.py`](fit_endf.md) still smooths
 the cross-section, and uses the 0.674 % that was calibrated with that
 model.
@@ -110,7 +110,7 @@ the thinnest standard to 8.5e-3 for the thickest.
 ### From Python
 
 ```python
-from data_manipulation.synthesize import SyntheticGenerator
+from nrti_analysis.analysis.synthesize import SyntheticGenerator
 
 generator = SyntheticGenerator.from_dictionary("dictionary_all_elements.npz")
 result = generator.generate("Ag", n_samples=100, seed=0)
@@ -130,7 +130,7 @@ result = generator.generate_mixture(["Ag", "Au"], [0.5, 0.5], n_samples=100)
 ### From the command line
 
 ```bash
-pixi run python -m data_manipulation.synthesize \
+pixi run python -m nrti_analysis.analysis.synthesize \
     --dictionary dictionary_all_elements.npz \
     --output-dir synthetic/ \
     --n-samples 100
@@ -283,7 +283,7 @@ PyTorch lives in its own pixi environment, so that the default
 environment stays small and the Mantid install is not disturbed:
 
 ```bash
-pixi run -e ml python train_cnn.py --dictionary dictionary_all_elements.npz
+pixi run -e ml python scripts/train_cnn.py --dictionary dictionary_all_elements.npz
 ```
 
 The CPU build of PyTorch is used, because the CUDA builds of PyTorch

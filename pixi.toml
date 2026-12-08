@@ -21,6 +21,9 @@ pyyaml = ">=6.0.3,<7"
 matplotlib = ">=3.10.0,<4"
 
 [pypi-dependencies]
+# the package itself, installed in editable mode so that changes to src/ are
+# picked up without a reinstall
+nrti-analysis = { path = ".", editable = true }
 endf = { git = "https://github.com/paulromano/endf-python.git" }
 
 # The machine learning tools are kept in their own feature so that the
@@ -28,7 +31,7 @@ endf = { git = "https://github.com/paulromano/endf-python.git" }
 # disturbed by them. Use the `ml` environment for the neural network
 # work:
 #
-#     pixi run -e ml python train_cnn.py
+#     pixi run -e ml python scripts/train_cnn.py
 #
 # The CPU build of PyTorch is used, because the CUDA builds of PyTorch
 # 2.10 and later need a GPU of compute capability 7.5 or better, and

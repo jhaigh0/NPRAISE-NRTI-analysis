@@ -2,14 +2,14 @@
 
 import unittest
 
-from endf_database_util.discovery import (
+from nrti_analysis.endf_data.discovery import (
     DiscoveryResult,
     NuclideResonances,
     _result_from_dict,
     _result_to_dict,
     scan_database,
 )
-from endf_database_util.local_endf import find_database_root
+from nrti_analysis.endf_data.local_endf import find_database_root
 
 try:
     DATABASE_ROOT = find_database_root()

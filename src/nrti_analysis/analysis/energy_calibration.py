@@ -19,7 +19,7 @@ candidate simply fits badly at every scale and adds little.
 
 Example::
 
-    pixi run python -m data_manipulation.energy_calibration \\
+    pixi run python -m nrti_analysis.analysis.energy_calibration \\
         --segmentation regions.npz
 """
 
@@ -51,11 +51,7 @@ DEFAULT_FLIGHT_PATH_RANGE = (22.8, 23.7)
 # 500 eV (Y and Pb have none). The candidates for the calibration should
 # be broad, not just the elements a classifier knows, because an unknown
 # element is exactly what the calibration must not be misled by.
-ALL_CANDIDATES = (
-    "Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Rb Sr Zr Nb Mo Ru Rh Pd Ag Cd "
-    "In Sn Sb Te I Cs Ba La Ce Pr Nd Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re "
-    "Os Ir Pt Au Hg Tl Bi Th U"
-).split()
+ALL_CANDIDATES = ["Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Rb", "Sr", "Zr", "Nb", "Mo", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Tl", "Bi", "Th", "U"]
 
 
 def scales_for(
@@ -305,7 +301,7 @@ def element_templates(generator, symbols: Sequence[str], n_densities: int = 4) -
     black and the template's are not, or the other way round.
 
     Args:
-        generator: A :class:`~data_manipulation.synthesize.SyntheticGenerator`.
+        generator: A :class:`~nrti_analysis.analysis.synthesize.SyntheticGenerator`.
         symbols: The candidate elements.
         n_densities: How many thicknesses of each.
 
@@ -333,7 +329,7 @@ def candidate_templates(
     Returns:
         The templates, and the generator they came from.
     """
-    from data_manipulation.synthesize import SyntheticGenerator
+    from nrti_analysis.analysis.synthesize import SyntheticGenerator
 
     generator = SyntheticGenerator.from_dictionary(dictionary)
     missing = [c for c in candidates if c not in generator.brightness]

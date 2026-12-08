@@ -5,9 +5,9 @@ from typing import ClassVar
 
 import numpy as np
 
-from data_manipulation.fit_endf import fit_region
-from endf_database_util.local_endf import find_database_root
-from endf_database_util.templates import (
+from nrti_analysis.analysis.fit_endf import fit_region
+from nrti_analysis.endf_data.local_endf import find_database_root
+from nrti_analysis.endf_data.templates import (
     TemplateSet,
     build_fine_isotope_templates,
     build_isotope_templates,

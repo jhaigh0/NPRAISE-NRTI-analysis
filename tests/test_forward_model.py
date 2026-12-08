@@ -5,8 +5,8 @@ import unittest
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-from data_manipulation.fit_endf import _broaden_with_sigmas, _resolution_blocks
-from data_manipulation.forward_model import (
+from nrti_analysis.analysis.fit_endf import _broaden_with_sigmas, _resolution_blocks
+from nrti_analysis.analysis.forward_model import (
     doppler_broaden,
     instrument_resolution,
     log_step,

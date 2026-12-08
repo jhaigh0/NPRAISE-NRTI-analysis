@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from data_manipulation.element_search import (
+from nrti_analysis.analysis.element_search import (
     SearchResult,
     baseline_columns,
     search_elements,

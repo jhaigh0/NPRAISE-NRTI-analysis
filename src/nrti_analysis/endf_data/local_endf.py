@@ -1,6 +1,6 @@
 """Read neutron total cross-sections from a local ENDF/B-VIII.0 database.
 
-This module complements :mod:`endf_database_util.endf_database`, which
+This module complements :mod:`nrti_analysis.endf_data.endf_database`, which
 downloads a tabulated total cross-section from the KAERI web service. The web
 plot data is coarse in the resonance region for some nuclides (and, for
 copper, the interesting resonances belong to an isotope whose R-matrix

@@ -22,10 +22,10 @@ always visible in a single plot:
 
 Example::
 
-    python plot_dictionary.py dictionary_all_elements.npz \\
+    python scripts/plot_dictionary.py dictionary_all_elements.npz \\
         --view grid --output dictionary_grid.png
 
-    python plot_dictionary.py dictionary_all_elements.npz \\
+    python scripts/plot_dictionary.py dictionary_all_elements.npz \\
         --view peaks --x-min 1000 --x-max 30000
 """
 
@@ -43,7 +43,7 @@ matplotlib.use("TkAgg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from data_manipulation.dictionary import Dictionary
+from nrti_analysis.analysis.dictionary import Dictionary
 
 __all__ = ["main", "plot_dictionary"]
 
