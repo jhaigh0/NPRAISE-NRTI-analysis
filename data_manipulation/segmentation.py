@@ -1507,6 +1507,114 @@ def segment(
 # --------------------------------------------------------------------------
 
 
+def pseudo_counts(
+    transmission: np.ndarray,
+    uncertainty: np.ndarray,
+    min_transmission: float = 0.2,
+    min_valid: float = 0.1,
+    min_flux: float = 0.05,
+    iterations: int = 3,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Equivalent sample and empty counts of already-normalised data.
+
+    :func:`segment` models the noise from the counts of the two runs. When
+    only the transmission ``T`` of each pixel and its uncertainty ``s``
+    are kept, the counts can be put back: for a ratio of two Poisson
+    counts ``T = S / O``, ``s**2 = T * (1 + T) / O``. Each bin of each
+    pixel gives an estimate of ``O`` this way, but it is unreliable where
+    ``T`` is near zero (a black resonance) or the error is zero (outside
+    the beam). So ``O`` is modelled as a pixel level times a flux
+    spectrum, ``O = a(pixel) f(bin)``, fitted by medians in the log to the
+    bins where ``T`` is well measured, and ``S = T O``. The transmissions
+    are kept exactly; only the noise model is approximated.
+
+    Args:
+        transmission: The transmission of each pixel, (pixels, bins) or
+            (rows, cols, bins).
+        uncertainty: Its standard error, the same shape.
+        min_transmission: Bins with a lower transmission do not take part
+            in the fit of the flux.
+        min_valid: Pixels with less than this share of usable bins are
+            taken to be outside the beam, and get no counts.
+        min_flux: Pixels whose flux is less than this fraction of the
+            bright beam's (its 90th percentile) are outside the beam too.
+            Around the beam there is a dim halo whose ratios follow the
+            fall-off of the flux, not a material. It is about 50 times
+            dimmer than the beam, so it is cut here rather than left to
+            the penumbra test, whose median it would drag down.
+        iterations: The rounds of the alternating median fit.
+
+    Returns:
+        The equivalent sample and empty counts, the shape of the input.
+
+    Raises:
+        ValueError: If the shapes differ, or no pixel is usable.
+    """
+    t = np.asarray(transmission, dtype=float)
+    s = np.asarray(uncertainty, dtype=float)
+    if t.shape != s.shape:
+        raise ValueError(f"The transmission and uncertainty differ in shape: {t.shape} and {s.shape}.")
+    shape = t.shape
+    t = t.reshape(-1, shape[-1])
+    s = s.reshape(-1, shape[-1])
+    valid = np.isfinite(t) & np.isfinite(s) & (s > 0) & (t > min_transmission)
+    log_o = np.full(t.shape, np.nan)
+    log_o[valid] = np.log(t[valid] * (1.0 + t[valid]) / s[valid] ** 2)
+
+    in_beam = valid.mean(axis=1) >= min_valid
+    if not in_beam.any():
+        raise ValueError("No pixel has enough usable bins.")
+    level = np.zeros(t.shape[0])
+    flux = np.zeros(t.shape[1])
+    inner = log_o[in_beam]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # all-NaN columns
+        for _ in range(iterations):
+            flux = np.nanmedian(inner - level[in_beam, None], axis=0)
+            known = np.isfinite(flux)
+            if not known.any():
+                raise ValueError("No bin has enough usable pixels.")
+            # bins with no usable pixel (black everywhere) take the
+            # flux of their neighbours
+            flux = np.interp(np.arange(flux.size), np.flatnonzero(known), flux[known])
+            level[in_beam] = np.nanmedian(inner - flux[None, :], axis=1)
+
+    if min_flux > 0:
+        bright = np.percentile(level[in_beam], 90)
+        in_beam &= level >= bright + np.log(min_flux)
+    empty = np.where(in_beam[:, None], np.exp(level[:, None] + flux[None, :]), 0.0)
+    sample = np.clip(np.nan_to_num(t), 0.0, None) * empty
+    return sample.reshape(shape), empty.reshape(shape)
+
+
+def segment_normalised(
+    transmission: np.ndarray,
+    uncertainty: np.ndarray,
+    shape: tuple[int, int] | None = None,
+    config: SegmentationConfig | None = None,
+) -> Segmentation:
+    """:func:`segment` for data that were already divided by the empty run.
+
+    The transmission and its uncertainty are turned into equivalent counts
+    (:func:`pseudo_counts`), which are segmented as a sample and an empty
+    run with an exposure of 1. The summed spectra are then the ratios of
+    the equivalent counts, which are the uncertainty-weighted means of the
+    pixels' transmissions.
+
+    Args:
+        transmission: The transmission of each pixel, (pixels, bins) or
+            (rows, cols, bins).
+        uncertainty: Its standard error, the same shape.
+        shape: The rows and columns of the detector, as for :func:`segment`.
+        config: The settings.
+
+    Returns:
+        The segmentation.
+    """
+    sample, empty = pseudo_counts(transmission, uncertainty)
+    return segment(sample, empty, shape, config, exposure=1.0)
+
+
 def save_segmentation(path: str | Path, result: Segmentation, x_bins: np.ndarray) -> None:
     """Save the regions and their spectra.
 
@@ -1562,16 +1670,45 @@ def workspace_counts(ws) -> tuple[np.ndarray, tuple[int, int], np.ndarray]:
 
     The pixels are placed by detector ID, which runs row by row from 1.
     """
+    image, shape = _by_detector(ws, ws.extractY())
+    return image, shape, np.array(ws.x(0))
+
+
+def _by_detector(ws, values: np.ndarray) -> tuple[np.ndarray, tuple[int, int]]:
+    """Put one row of values per workspace index into detector order."""
     from data_manipulation.mix_workspaces import get_grid_dimensions
 
     rows, cols = get_grid_dimensions(ws)
     detector_to_index = ws.getDetectorIDToWorkspaceIndexMap(True, True)
-    image = np.zeros((rows * cols, ws.blocksize()))
-    y = ws.extractY()
+    image = np.zeros((rows * cols, values.shape[1]))
     for detector_id, index in detector_to_index.items():
         if 1 <= detector_id <= rows * cols:
-            image[detector_id - 1] = y[index]
-    return np.nan_to_num(image), (rows, cols), np.array(ws.x(0))
+            image[detector_id - 1] = values[index]
+    return np.nan_to_num(image), (rows, cols)
+
+
+def load_normalised(path: str | Path, l2: float = 0.63):
+    """A normalised (sample / empty) nGEM map, converted to energy.
+
+    The map is converted from time of flight with the same conversion as
+    the dictionary and the selections
+    (:func:`data_loading.load_and_normalise.convert_TOF_to_energy`). A map
+    that is already in energy is used as it is.
+
+    Returns:
+        The transmission and its uncertainty, one row per pixel in
+        detector order, the detector shape, and the energy bin edges.
+    """
+    from mantid.simpleapi import Load
+
+    from data_loading.load_and_normalise import convert_TOF_to_energy
+
+    ws = Load(Filename=str(path), OutputWorkspace="normalised_map")
+    if ws.getAxis(0).getUnit().unitID() == "TOF":
+        ws = convert_TOF_to_energy(ws, l2=l2, output_name="normalised_map_energy")
+    transmission, shape = _by_detector(ws, ws.extractY())
+    uncertainty, _ = _by_detector(ws, ws.extractE())
+    return transmission, uncertainty, shape, np.array(ws.x(0))
 
 
 def workspace_frames(ws) -> float | None:
@@ -1673,8 +1810,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Find the regions of an imaging run with distinct spectra.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--sample", required=True, type=Path, help="The sample run (.nxs, or .npz).")
-    parser.add_argument("--empty", required=True, type=Path, help="The empty run (.nxs, or .npz).")
+    parser.add_argument("--sample", type=Path, default=None, help="The sample run (.nxs, or .npz).")
+    parser.add_argument("--empty", type=Path, default=None, help="The empty run (.nxs, or .npz).")
+    parser.add_argument(
+        "--normalised",
+        type=Path,
+        default=None,
+        help="A map already divided by the empty run (.nxs, with uncertainties), "
+        "instead of --sample and --empty.",
+    )
+    parser.add_argument(
+        "--l2",
+        type=float,
+        default=0.63,
+        help="The sample-detector distance used to convert a --normalised map from "
+        "time of flight to energy.",
+    )
     parser.add_argument("--sample-key", default=None, help="The array to use from a sample .npz.")
     parser.add_argument("--empty-key", default=None, help="The array to use from an empty .npz.")
     parser.add_argument("--shape", type=int, nargs=2, default=None, help="Detector rows and columns.")
@@ -1717,23 +1868,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         value = getattr(defaults, name)
         parser.add_argument(f"--{name.replace('_', '-')}", type=type(value), default=value)
     args = parser.parse_args(argv)
-
-    try:
-        sample, sample_shape, x_bins, sample_frames = _load_counts(args.sample, args.sample_key)
-        empty, _, _, empty_frames = _load_counts(args.empty, args.empty_key)
-    except (OSError, KeyError, ValueError) as exc:
-        print(f"Error: could not load the runs: {exc}", file=sys.stderr)
-        return 1
-    shape = tuple(args.shape) if args.shape else sample_shape
+    if (args.normalised is None) == (args.sample is None or args.empty is None):
+        parser.error("give either --sample and --empty, or --normalised")
     config = SegmentationConfig(
         **{name: getattr(args, name) for name in SegmentationConfig.__dataclass_fields__ if hasattr(args, name)}
     )
 
-    exposure = args.exposure
-    if exposure is None:
-        exposure = sample_frames / empty_frames if sample_frames and empty_frames else 1.0
-    print(f"exposure of the sample run relative to the empty run: {exposure:.4f}")
-    result = segment(sample, empty, shape, config, exposure)
+    if args.normalised is not None:
+        try:
+            transmission, uncertainty, map_shape, x_bins = load_normalised(args.normalised, args.l2)
+        except Exception as exc:  # Mantid raises its own errors
+            print(f"Error: could not load the map: {exc}", file=sys.stderr)
+            return 1
+        shape = tuple(args.shape) if args.shape else map_shape
+        result = segment_normalised(transmission, uncertainty, shape, config)
+    else:
+        try:
+            sample, sample_shape, x_bins, sample_frames = _load_counts(args.sample, args.sample_key)
+            empty, _, _, empty_frames = _load_counts(args.empty, args.empty_key)
+        except (OSError, KeyError, ValueError) as exc:
+            print(f"Error: could not load the runs: {exc}", file=sys.stderr)
+            return 1
+        shape = tuple(args.shape) if args.shape else sample_shape
+        exposure = args.exposure
+        if exposure is None:
+            exposure = sample_frames / empty_frames if sample_frames and empty_frames else 1.0
+        print(f"exposure of the sample run relative to the empty run: {exposure:.4f}")
+        result = segment(sample, empty, shape, config, exposure)
     save_segmentation(args.output, result, x_bins)
     print(
         f"{result.n_directions} signal directions (eigenvalues "

@@ -29,8 +29,10 @@ from data_manipulation.segmentation import (
     mixture_fit,
     open_level,
     penumbra_mask,
+    pseudo_counts,
     save_segmentation,
     segment,
+    segment_normalised,
     signal_directions,
     sum_region,
     whitened_residuals,
@@ -574,6 +576,87 @@ class ExposureTests(unittest.TestCase):
         sample, empty, _, _ = _scene(np.random.default_rng(0))
         with self.assertRaises(ValueError):
             segment(sample, empty, exposure=0.0)
+
+
+def _normalised_scene(rng, halo=False, black=False):
+    """The scene of :func:`_scene` as a normalised map: T and its error.
+
+    Outside the beam the map is 0 with a 0 error, as in the reduced nGEM
+    files. With ``halo``, a ring around the beam gets 1/50 of the flux and
+    a low, falling transmission, like the dim edge of a real map. With
+    ``black``, material A has a resonance that absorbs everything.
+    """
+    rows, cols = np.mgrid[:SIZE, :SIZE]
+    beam = (rows >= 6) & (rows < 42) & (cols >= 6) & (cols < 42)
+    a = (rows >= 10) & (rows < 38) & (cols >= 10) & (cols < 24)
+    b = (rows >= 14) & (rows < 26) & (cols >= 28) & (cols < 38)
+    material_a = MATERIAL_A * (_dips([60], 50.0) if black else 1.0)
+    truth = np.where(a[..., None], material_a, np.where(b[..., None], MATERIAL_B, OPEN))
+    flux = np.where(beam, 200.0, 0.0)[..., None] * np.linspace(2.0, 0.5, N_BINS)
+    ring = np.zeros_like(beam)
+    if halo:
+        ring = ((rows >= 2) & (rows < 46) & (cols >= 2) & (cols < 46)) & ~beam
+        flux[ring] = 4.0 * np.linspace(2.0, 0.5, N_BINS)
+        truth[ring] = np.linspace(0.05, 0.4, N_BINS)
+    lit = flux > 0
+    error = np.zeros_like(flux)
+    error[lit] = np.sqrt(truth[lit] * (1.0 + truth[lit]) / flux[lit])
+    transmission = np.where(lit, truth + rng.normal(size=flux.shape) * error, 0.0)
+    return transmission, error, truth, beam, ring, (a, b)
+
+
+class NormalisedTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        rng = np.random.default_rng(3)
+        cls.t, cls.e, cls.truth, cls.beam, _, (cls.a, cls.b) = _normalised_scene(rng)
+        cls.sample, cls.empty = pseudo_counts(cls.t, cls.e)
+
+    def test_the_counts_give_back_the_transmission(self):
+        inside = self.empty > 0
+        np.testing.assert_allclose(self.sample[inside] / self.empty[inside],
+                                   np.clip(self.t[inside], 0, None))
+
+    def test_the_counts_give_back_the_uncertainty(self):
+        inside = (self.empty > 0) & (self.t > 0.2)
+        implied = np.sqrt(self.t * (1 + self.t) / np.where(self.empty > 0, self.empty, 1))
+        ratio = np.median(implied[inside] / self.e[inside])
+        self.assertAlmostEqual(ratio, 1.0, delta=0.1)
+
+    def test_pixels_with_no_error_get_no_counts(self):
+        self.assertTrue(np.all(self.empty[~self.beam] == 0))
+        self.assertTrue(np.all(self.empty[self.beam] > 0))
+
+    def test_a_dim_halo_is_outside_the_beam(self):
+        t, e, _, beam, ring, _ = _normalised_scene(np.random.default_rng(4), halo=True)
+        _, empty = pseudo_counts(t, e)
+        self.assertTrue(np.all(empty[ring] == 0))
+        self.assertTrue(np.all(empty[beam] > 0))
+
+    def test_a_black_resonance_keeps_its_counts(self):
+        t, e, _, _, _, (a, _) = _normalised_scene(np.random.default_rng(5), black=True)
+        sample, empty = pseudo_counts(t, e)
+        # the empty counts at the black bin are those of its neighbours,
+        # not the nothing that T = 0 alone would give
+        self.assertTrue(np.all(empty[a][:, 60] > 0.5 * empty[a][:, 50]))
+        self.assertLess(float(np.median(sample[a][:, 60] / empty[a][:, 60])), 0.01)
+
+    def test_the_regions_are_found(self):
+        result = segment_normalised(self.t, self.e)
+        self.assertEqual(result.n_regions, 3)
+        self.assertTrue(np.all(result.labels[~self.beam] == DARK))
+        for area, expected in ((self.a, MATERIAL_A), (self.b, MATERIAL_B)):
+            region = np.bincount(result.labels[area & (result.labels >= 0)]).argmax()
+            self.assertFalse(result.open_beam[region])
+            spectrum = result.spectra[region]
+            residual = (spectrum.transmission - expected) / spectrum.uncertainty
+            self.assertLess(float(np.mean(residual**2)), 1.5)
+
+    def test_mismatched_shapes_raise(self):
+        with self.assertRaises(ValueError):
+            pseudo_counts(np.ones((4, 10)), np.ones((4, 9)))
+        with self.assertRaises(ValueError):
+            pseudo_counts(np.zeros((4, 10)), np.zeros((4, 10)))
 
 
 class OneMaterialTests(unittest.TestCase):
