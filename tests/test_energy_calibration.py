@@ -104,8 +104,13 @@ class EstimateTests(unittest.TestCase):
 
     def test_nothing_to_fit_raises(self):
         with self.assertRaises(ValueError):
-            estimate_scale(np.ones((1, CENTRES.size)), np.ones((1, CENTRES.size)),
-                           CENTRES, self.templates, skip=[True])
+            estimate_scale(
+                np.ones((1, CENTRES.size)),
+                np.ones((1, CENTRES.size)),
+                CENTRES,
+                self.templates,
+                skip=[True],
+            )
         with self.assertRaises(ValueError):
             scale_profile(np.ones(CENTRES.size), np.ones(CENTRES.size), CENTRES, {})
 
@@ -122,10 +127,16 @@ class ScaleRangeTests(unittest.TestCase):
         # far outside a plausible flight path
         spectrum, error = _recorded(_dips([5.19, 63.9]), 1.0)
         templates = {"A": _dips([4.9, 60.3])}
-        wide = estimate_scale(spectrum, error, CENTRES, templates,
-                              scales=np.linspace(0.94, 1.08, 281))
-        narrow = estimate_scale(spectrum, error, CENTRES, templates,
-                                scales=scales_for((22.8, 23.7), used=23.43))
+        wide = estimate_scale(
+            spectrum, error, CENTRES, templates, scales=np.linspace(0.94, 1.08, 281)
+        )
+        narrow = estimate_scale(
+            spectrum,
+            error,
+            CENTRES,
+            templates,
+            scales=scales_for((22.8, 23.7), used=23.43),
+        )
         self.assertAlmostEqual(wide.scale, 5.19 / 4.9, delta=0.003)
         self.assertLess(narrow.scale, 1.06)
 

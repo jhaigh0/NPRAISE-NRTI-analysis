@@ -81,14 +81,20 @@ class SearchTests(unittest.TestCase):
 
     def test_the_level_and_a_smooth_trend_do_not_matter(self):
         templates = _templates()
-        first = search_elements(*_measured({"Dd": 1.0}, level=0.5, slope=0.0), CENTRES, templates)
-        second = search_elements(*_measured({"Dd": 1.0}, level=1.3, slope=-0.4), CENTRES, templates)
+        first = search_elements(
+            *_measured({"Dd": 1.0}, level=0.5, slope=0.0), CENTRES, templates
+        )
+        second = search_elements(
+            *_measured({"Dd": 1.0}, level=1.3, slope=-0.4), CENTRES, templates
+        )
         self.assertEqual(first.elements, ["Dd"])
         self.assertEqual(second.elements, ["Dd"])
 
     def test_an_element_is_used_once_whatever_its_thicknesses(self):
         spectrum, error = _measured({"Aa": 2.0})
-        result = search_elements(spectrum, error, CENTRES, _templates((0.1, 0.3, 1.0, 3.0, 10.0)))
+        result = search_elements(
+            spectrum, error, CENTRES, _templates((0.1, 0.3, 1.0, 3.0, 10.0))
+        )
         self.assertEqual([s.element for s in result.steps].count("Aa"), 1)
 
     def test_the_amount_grows_with_the_thickness(self):
@@ -121,7 +127,9 @@ class SearchTests(unittest.TestCase):
 
     def test_black_bins_are_left_out(self):
         spectrum, error = _measured({"Aa": 30.0})
-        result = search_elements(spectrum, error, CENTRES, _templates((3.0, 10.0, 30.0)))
+        result = search_elements(
+            spectrum, error, CENTRES, _templates((3.0, 10.0, 30.0))
+        )
         self.assertEqual(result.steps[0].element, "Aa")
         self.assertLess(result.n_bins, CENTRES.size)
 
@@ -144,7 +152,9 @@ class SearchTests(unittest.TestCase):
     def test_too_few_usable_bins_raise(self):
         spectrum, error = _measured({"Aa": 1.0})
         with self.assertRaises(ValueError):
-            search_elements(np.full_like(spectrum, np.nan), error, CENTRES, _templates())
+            search_elements(
+                np.full_like(spectrum, np.nan), error, CENTRES, _templates()
+            )
 
     def test_the_baseline_has_five_smooth_terms(self):
         columns = baseline_columns(CENTRES)
@@ -160,7 +170,9 @@ class SearchSectionsTests(unittest.TestCase):
         for parts in ({}, {"Aa": 1.0}, {"Bb": 0.8, "Dd": 0.6}):
             spectrum, error = _measured(parts, seed=len(spectra))
             # recorded on an axis off by ``scale``: a dip at E is recorded at scale * E
-            spectrum = np.interp(np.log(CENTRES) - np.log(scale), np.log(CENTRES), spectrum)
+            spectrum = np.interp(
+                np.log(CENTRES) - np.log(scale), np.log(CENTRES), spectrum
+            )
             spectra.append(spectrum)
             errors.append(error)
         path = Path(folder) / "regions.npz"

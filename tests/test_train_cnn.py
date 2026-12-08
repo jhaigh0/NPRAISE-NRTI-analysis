@@ -374,7 +374,9 @@ class FeatureTests(unittest.TestCase):
         spectra = np.random.default_rng(0).uniform(0.5, 1.0, size=(3, 64))
         _, p = predict(loaded, spectra, ["Ag", "Au"])
         with torch.no_grad():
-            logits = loaded(torch.tensor(_features(spectra, "depth"), dtype=torch.float32))
+            logits = loaded(
+                torch.tensor(_features(spectra, "depth"), dtype=torch.float32)
+            )
         np.testing.assert_allclose(p, torch.softmax(logits, dim=1).numpy(), atol=1.0e-6)
 
 
@@ -423,9 +425,7 @@ class CalibrationTests(unittest.TestCase):
         rng = np.random.default_rng(0)
         targets = (rng.random((2000, 2)) < 0.3).astype(float)
         # element 0 stays low when absent, element 1 does not
-        probabilities = np.where(
-            targets == 1, 0.9, rng.random((2000, 2)) * [0.2, 0.8]
-        )
+        probabilities = np.where(targets == 1, 0.9, rng.random((2000, 2)) * [0.2, 0.8])
         thresholds = calibrate_thresholds(probabilities, targets, 0.05)
         for column in range(2):
             absent = probabilities[targets[:, column] == 0, column]

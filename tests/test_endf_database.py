@@ -30,7 +30,8 @@ class ENDFDatabaseTests(unittest.TestCase):
             )()
 
             with patch(
-                "nrti_analysis.endf_data.endf_database.urlopen", return_value=fake_response
+                "nrti_analysis.endf_data.endf_database.urlopen",
+                return_value=fake_response,
             ) as mocked_urlopen:
                 first = db.get_total_cross_section("Li6")
                 second = db.get_total_cross_section("Li6")

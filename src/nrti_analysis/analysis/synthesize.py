@@ -1007,9 +1007,7 @@ class SyntheticGenerator:
                 )
 
         rng = np.random.default_rng(seed)
-        densities, counts, brightness, background = self._draw(
-            rng, n_samples, density
-        )
+        densities, counts, brightness, background = self._draw(rng, n_samples, density)
         parts = densities[:, None] * weights[None, :]
         if self.config.augmented:
             transmission = self._augment(list(symbols), parts, rng)

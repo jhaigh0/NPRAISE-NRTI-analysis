@@ -158,7 +158,8 @@ class SearchResult:
         if not self.steps:
             return "none"
         return " ".join(
-            f"{s.element}({s.delta_chi2:.0f}){'?' if s.tentative else ''}" for s in self.steps
+            f"{s.element}({s.delta_chi2:.0f}){'?' if s.tentative else ''}"
+            for s in self.steps
         )
 
     def to_dict(self) -> dict:
@@ -167,7 +168,10 @@ class SearchResult:
             "elements": self.elements,
             "tentative": self.tentative,
             "steps": [
-                {k: (round(v, 4) if isinstance(v, float) else v) for k, v in asdict(s).items()}
+                {
+                    k: (round(v, 4) if isinstance(v, float) else v)
+                    for k, v in asdict(s).items()
+                }
                 for s in self.steps
             ],
             "reduced_chi2_start": round(self.reduced_chi2_start, 3),
@@ -228,7 +232,10 @@ def search_elements(
     transmission = np.asarray(transmission, dtype=float)
     uncertainty = np.asarray(uncertainty, dtype=float)
     centres = np.asarray(centres, dtype=float)
-    if not (transmission.shape == uncertainty.shape == centres.shape) or transmission.ndim != 1:
+    if (
+        not (transmission.shape == uncertainty.shape == centres.shape)
+        or transmission.ndim != 1
+    ):
         raise ValueError(
             "The transmission, uncertainty and centres must be 1D and the same length, "
             f"but they are {transmission.shape}, {uncertainty.shape} and {centres.shape}."
@@ -260,9 +267,15 @@ def search_elements(
     weight = transmission[used] / uncertainty[used]
     target = np.log(transmission[used]) * weight
     base = baseline * weight[:, None]
-    optical = np.vstack(
-        [np.log(np.clip(np.asarray(templates[k], dtype=float)[used], 1e-6, None)) for k in keys]
-    ) * weight[None, :]
+    optical = (
+        np.vstack(
+            [
+                np.log(np.clip(np.asarray(templates[k], dtype=float)[used], 1e-6, None))
+                for k in keys
+            ]
+        )
+        * weight[None, :]
+    )
     n_bins = int(used.sum())
 
     def fit(columns: np.ndarray) -> tuple[float, np.ndarray]:
@@ -271,12 +284,16 @@ def search_elements(
         return float(residual @ residual), coefficients
 
     chi2, _ = fit(base)
-    result = SearchResult(reduced_chi2_start=chi2 / (n_bins - base.shape[1]), n_bins=n_bins)
+    result = SearchResult(
+        reduced_chi2_start=chi2 / (n_bins - base.shape[1]), n_bins=n_bins
+    )
     chosen: list[int] = []
     first_gain = None
     for _ in range(max_elements):
         taken = {symbols[i] for i in chosen}
-        current = np.column_stack([base] + [optical[i] for i in chosen]) if chosen else base
+        current = (
+            np.column_stack([base] + [optical[i] for i in chosen]) if chosen else base
+        )
         best = None
         for j in range(len(keys)):
             if symbols[j] in taken:
@@ -312,7 +329,7 @@ def search_elements(
 
     if chosen:
         _, coefficients = fit(np.column_stack([base] + [optical[i] for i in chosen]))
-        for step, k in zip(result.steps, coefficients[base.shape[1]:]):
+        for step, k in zip(result.steps, coefficients[base.shape[1] :]):
             step.amount = float(k)
     result.reduced_chi2_end = chi2 / (n_bins - base.shape[1] - len(chosen))
     return result
@@ -351,10 +368,16 @@ def search_sections(
         errors = rescale(errors, centres, energy_scale)
     records = []
     for region, (spectrum, error) in enumerate(zip(spectra, errors)):
-        record = {"region": region, "pixels": int(pixels[region]), "open_beam": bool(open_beam[region])}
+        record = {
+            "region": region,
+            "pixels": int(pixels[region]),
+            "open_beam": bool(open_beam[region]),
+        }
         if not (skip_open_beam and open_beam[region]):
             try:
-                record["search"] = search_elements(spectrum, error, centres, templates, **options)
+                record["search"] = search_elements(
+                    spectrum, error, centres, templates, **options
+                )
             except ValueError as exc:
                 record["error"] = str(exc)
         records.append(record)
@@ -375,9 +398,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--segmentation", required=True, nargs="+", type=Path)
-    parser.add_argument("--dictionary", type=Path, default=Path("dictionary_all_elements.npz"))
     parser.add_argument(
-        "--candidates", nargs="+", default=list(ALL_CANDIDATES), help="The elements to try."
+        "--dictionary", type=Path, default=Path("dictionary_all_elements.npz")
+    )
+    parser.add_argument(
+        "--candidates",
+        nargs="+",
+        default=list(ALL_CANDIDATES),
+        help="The elements to try.",
     )
     parser.add_argument(
         "--flight-path",
@@ -400,13 +428,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--sigma", type=float, default=DEFAULT_SIGMA)
     parser.add_argument("--max-elements", type=int, default=DEFAULT_MAX_ELEMENTS)
-    parser.add_argument("--output", type=Path, default=None, help="A JSON file of the results.")
+    parser.add_argument(
+        "--output", type=Path, default=None, help="A JSON file of the results."
+    )
     args = parser.parse_args(argv)
-    if args.flight_path is not None and len(args.flight_path) not in (1, len(args.segmentation)):
+    if args.flight_path is not None and len(args.flight_path) not in (
+        1,
+        len(args.segmentation),
+    ):
         parser.error("give one --flight-path, or one per segmentation file")
 
     try:
-        templates, generator = candidate_templates(args.dictionary, args.candidates)
+        templates, _generator = candidate_templates(args.dictionary, args.candidates)
     except (OSError, KeyError, ValueError) as exc:
         print(f"Error: could not build the candidates: {exc}", file=sys.stderr)
         return 2
@@ -433,7 +466,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
                 scale = estimate.scale
             records = search_sections(
-                path, templates, energy_scale=scale, sigma=args.sigma, max_elements=args.max_elements
+                path,
+                templates,
+                energy_scale=scale,
+                sigma=args.sigma,
+                max_elements=args.max_elements,
             )
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: {path}: {exc}", file=sys.stderr)
@@ -460,7 +497,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             "flight_path": round(flight_path(scale, args.used_flight_path), 4),
             "sections": records,
         }
-    print("\n(? = tentative: probably the leftover of a stronger element's imperfect fit)")
+    print(
+        "\n(? = tentative: probably the leftover of a stronger element's imperfect fit)"
+    )
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(results, indent=2))

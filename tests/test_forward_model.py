@@ -72,7 +72,9 @@ class ResolutionTests(unittest.TestCase):
 
     def test_doppler_does_nothing_at_zero_kelvin(self):
         section = np.linspace(1.0, 2.0, ENERGIES.size)
-        np.testing.assert_array_equal(doppler_broaden(section, ENERGIES, 197.0, 0.0), section)
+        np.testing.assert_array_equal(
+            doppler_broaden(section, ENERGIES, 197.0, 0.0), section
+        )
 
 
 class TransmissionTests(unittest.TestCase):
@@ -82,13 +84,19 @@ class TransmissionTests(unittest.TestCase):
         self.centres = np.geomspace(1.1, 450.0, 300)
 
     def test_an_empty_sample_transmits_everything(self):
-        result = transmission(np.zeros_like(ENERGIES), ENERGIES, self.resolution, self.centres)
+        result = transmission(
+            np.zeros_like(ENERGIES), ENERGIES, self.resolution, self.centres
+        )
         np.testing.assert_allclose(result, 1.0)
 
     def test_a_thin_sample_matches_the_smoothed_cross_section(self):
         density = 1.0e-7
-        resolved = transmission(density * self.section, ENERGIES, self.resolution, self.centres)
-        smoothed = _broaden_with_sigmas(self.section, self.resolution, log_step(ENERGIES))
+        resolved = transmission(
+            density * self.section, ENERGIES, self.resolution, self.centres
+        )
+        smoothed = _broaden_with_sigmas(
+            self.section, self.resolution, log_step(ENERGIES)
+        )
         expected = np.exp(-density * np.interp(self.centres, ENERGIES, smoothed))
         np.testing.assert_allclose(resolved, expected, atol=1.0e-6)
 
@@ -98,14 +106,20 @@ class TransmissionTests(unittest.TestCase):
         # the dip at the bottom, but most of the neutrons in that bin
         # have energies where the sample is thin
         density = 1.0e-3
-        resolved = transmission(density * self.section, ENERGIES, self.resolution, self.centres)
-        smoothed = _broaden_with_sigmas(self.section, self.resolution, log_step(ENERGIES))
+        resolved = transmission(
+            density * self.section, ENERGIES, self.resolution, self.centres
+        )
+        smoothed = _broaden_with_sigmas(
+            self.section, self.resolution, log_step(ENERGIES)
+        )
         smoothed_first = np.exp(-density * np.interp(self.centres, ENERGIES, smoothed))
         self.assertGreater(resolved.min(), smoothed_first.min() + 0.05)
 
     def test_rows_are_resolved_independently(self):
         depths = np.stack([1.0e-5 * self.section, 1.0e-3 * self.section])
-        together = resolve_transmission(np.exp(-depths), ENERGIES, self.resolution, self.centres)
+        together = resolve_transmission(
+            np.exp(-depths), ENERGIES, self.resolution, self.centres
+        )
         for row, depth in zip(together, depths):
             np.testing.assert_allclose(
                 row, transmission(depth, ENERGIES, self.resolution, self.centres)

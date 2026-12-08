@@ -88,6 +88,7 @@ given straight to ``fit_abundances --input``.
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import warnings
 from collections.abc import Sequence
@@ -330,9 +331,11 @@ def as_image(counts: np.ndarray, shape: tuple[int, int] | None = None) -> np.nda
     if counts.ndim == 3:
         return counts
     if counts.ndim != 2:
-        raise ValueError("The counts must have shape (pixels, bins) or (rows, cols, bins).")
+        raise ValueError(
+            "The counts must have shape (pixels, bins) or (rows, cols, bins)."
+        )
     if shape is None:
-        side = int(round(np.sqrt(counts.shape[0])))
+        side = math.isqrt(counts.shape[0])
         if side * side != counts.shape[0]:
             raise ValueError(
                 f"{counts.shape[0]} pixels is not a square detector; give the shape."
@@ -395,7 +398,9 @@ def penumbra_mask(empty: np.ndarray, beam: np.ndarray, fraction: float) -> np.nd
     return beam & (integrated < fraction * np.median(integrated[beam]))
 
 
-def global_transmission(sample: np.ndarray, empty: np.ndarray, mask: np.ndarray) -> np.ndarray:
+def global_transmission(
+    sample: np.ndarray, empty: np.ndarray, mask: np.ndarray
+) -> np.ndarray:
     """The transmission of the masked pixels taken together."""
     return (sample[mask].sum(0) + _TINY) / (empty[mask].sum(0) + _TINY)
 
@@ -522,7 +527,9 @@ def signal_directions(
     """
     pooled_sample = pool_pixels(sample, pool)
     pooled_empty = pool_pixels(empty, pool)
-    full_blocks = pool_pixels(beam[..., None].astype(float), pool)[..., 0] == pool * pool
+    full_blocks = (
+        pool_pixels(beam[..., None].astype(float), pool)[..., 0] == pool * pool
+    )
     residuals = whitened_residuals(
         pooled_sample[full_blocks], pooled_empty[full_blocks], transmission, pixel_scale
     )
@@ -565,8 +572,12 @@ def cluster(features: np.ndarray, max_clusters: int, random_state: int) -> np.nd
         with warnings.catch_warnings():
             # scikit-learn warns about a KMeans memory leak with MKL on
             # Windows; it does not affect the result.
-            warnings.filterwarnings("ignore", message="KMeans is known to have a memory leak")
-            model = GaussianMixture(n, random_state=random_state, n_init=3).fit(features)
+            warnings.filterwarnings(
+                "ignore", message="KMeans is known to have a memory leak"
+            )
+            model = GaussianMixture(n, random_state=random_state, n_init=3).fit(
+                features
+            )
         bic = model.bic(features)
         if bic < best_bic:
             best, best_bic = model, bic
@@ -579,7 +590,10 @@ def majority_filter(labels: np.ndarray, mask: np.ndarray, size: int) -> np.ndarr
         return labels
     present = np.unique(labels[mask])
     votes = np.stack(
-        [ndimage.uniform_filter(((labels == value) & mask).astype(float), size) for value in present],
+        [
+            ndimage.uniform_filter(((labels == value) & mask).astype(float), size)
+            for value in present
+        ],
         axis=-1,
     )
     filtered = labels.copy()
@@ -587,7 +601,9 @@ def majority_filter(labels: np.ndarray, mask: np.ndarray, size: int) -> np.ndarr
     return filtered
 
 
-def absorb_small_regions(labels: np.ndarray, mask: np.ndarray, min_pixels: int) -> np.ndarray:
+def absorb_small_regions(
+    labels: np.ndarray, mask: np.ndarray, min_pixels: int
+) -> np.ndarray:
     """Give the pixels of regions smaller than ``min_pixels`` to their nearest large region."""
     values, counts = np.unique(labels[mask], return_counts=True)
     large = values[counts >= min_pixels]
@@ -675,7 +691,9 @@ def compare_spectra(
     if used.sum() < 2:
         return 0.0, 0
     sa, oa, sb, ob = sample_a[used], empty_a[used], sample_b[used], empty_b[used]
-    factor = (sa.sum() / oa.sum()) / max(sb.sum() / ob.sum(), _TINY) if allow_scale else 1.0
+    factor = (
+        (sa.sum() / oa.sum()) / max(sb.sum() / ob.sum(), _TINY) if allow_scale else 1.0
+    )
     dof = int(used.sum()) - (1 if allow_scale else 0)
     ta, tb = sa / oa, factor * sb / ob
     common = np.maximum((sa + factor * sb) / (oa + ob), _TINY)
@@ -750,14 +768,19 @@ def compare_thickness(
     if reference is None:
         betas, background = np.zeros((1, 1)), np.zeros_like(ta)
     else:
-        betas, background = background_fractions(max_background)[:, None], reference[used]
+        betas, background = (
+            background_fractions(max_background)[:, None],
+            reference[used],
+        )
     best = np.inf
     for k in THICKNESS_RATIOS:
         thick = tb**k
         slope = k * tb ** (k - 1.0)
         model = (thick + betas * background) / (1.0 + betas)
         variance = (
-            model / (exposure * oa) + model**2 / oa + (slope / (1.0 + betas)) ** 2 * var_b
+            model / (exposure * oa)
+            + model**2 / oa
+            + (slope / (1.0 + betas)) ** 2 * var_b
         )
         chi2 = np.sum((ta - model) ** 2 / np.maximum(variance, _TINY), axis=1)
         best = min(best, float(chi2.min()))
@@ -860,7 +883,9 @@ def merge_similar_regions(
                             *sums[b], *sums[a], reference, exposure, max_background
                         ),
                     )
-                if chi2 < merge_threshold(dof, sigma) and (best is None or chi2 < best[2]):
+                if chi2 < merge_threshold(dof, sigma) and (
+                    best is None or chi2 < best[2]
+                ):
                     best = (a, b, chi2)
         if best is None:
             return labels, merges
@@ -910,16 +935,19 @@ def mixture_fit(
     t = s / o
     base_t = [bs[used] / bo[used] for bs, bo in bases]
     base_var = [
-        np.maximum(bt, _TINY) * (1.0 + bt) / bo[used] for bt, (_, bo) in zip(base_t, bases)
+        np.maximum(bt, _TINY) * (1.0 + bt) / bo[used]
+        for bt, (_, bo) in zip(base_t, bases)
     ]
     design = np.column_stack(base_t + [np.full(t.size, 1.0 if constant else 0.0)])
     if not constant:
         n_params -= 1
     model = t
+    weights = None
     for _ in range(2):
         common = np.maximum(model, _TINY)
         variance = common * (1.0 + common) / o
-        if _ > 0:
+        if weights is not None:
+            # the second pass adds the noise of the bases, weighted by the first fit
             variance = variance + sum(w * w * v for w, v in zip(weights[:-1], base_var))
         scale = 1.0 / np.sqrt(variance)
         weights, _norm = nnls(design * scale[:, None], t * scale)
@@ -930,7 +958,9 @@ def mixture_fit(
 
 
 def _n_parts(
-    weights: np.ndarray, bases: list[tuple[np.ndarray, np.ndarray]], minimum: float = 0.05
+    weights: np.ndarray,
+    bases: list[tuple[np.ndarray, np.ndarray]],
+    minimum: float = 0.05,
 ) -> int:
     """The number of regions in a mixture fit that contribute at least ``minimum`` of it.
 
@@ -946,7 +976,9 @@ def _n_parts(
     return int(np.sum(contributions[:-1] >= minimum * total))
 
 
-def lies_between(region: np.ndarray, a: np.ndarray, b: np.ndarray, width: float) -> bool:
+def lies_between(
+    region: np.ndarray, a: np.ndarray, b: np.ndarray, width: float
+) -> bool:
     """Whether a region is a thin strip next to two others.
 
     A boundary is where two regions meet, so it is narrow and borders both
@@ -1005,13 +1037,18 @@ def find_boundaries(
                 # boundary between two regions. The fit without the constant
                 # is tried too, because the constant can take the place of
                 # open beam.
-                fits = [mixture_fit(sums[region], bases, constant) for constant in (True, False)]
+                fits = [
+                    mixture_fit(sums[region], bases, constant)
+                    for constant in (True, False)
+                ]
                 fits = [(c, w) for c, w in fits if _n_parts(w, bases) >= 2]
                 if not fits:
                     continue
                 chi2 = min(c for c, _ in fits)
                 dof = int((sums[region][1] > 0).sum())
-                if chi2 >= merge_threshold(dof, sigma) or (best is not None and chi2 >= best[2]):
+                if chi2 >= merge_threshold(dof, sigma) or (
+                    best is not None and chi2 >= best[2]
+                ):
                     continue
                 if labels is not None and not lies_between(
                     labels == region, labels == combo[0], labels == combo[1], width
@@ -1064,7 +1101,12 @@ def find_mixtures(
         if chi2 < merge_threshold(dof, sigma):
             parts = [(i, float(w)) for i, w in zip(others, weights[:-1]) if w > 0]
             found.append(
-                (region, tuple(i for i, _ in parts), tuple(round(w, 3) for _, w in parts), chi2)
+                (
+                    region,
+                    tuple(i for i, _ in parts),
+                    tuple(round(w, 3) for _, w in parts),
+                    chi2,
+                )
             )
     return found
 
@@ -1234,12 +1276,13 @@ def map_pixels(
         t = np.where(used, pixel_sample[start:stop] / (exposure * o), 0.0)
         n_used = used.sum(1)
 
-        def weights(model):
+        def weights(model, used=used, o=o):
             m = np.maximum(model, _TINY)
             return used / (m / (exposure * o) + m * m / o)
 
         single = np.stack(
-            [np.sum(weights(basis[k]) * (t - basis[k]) ** 2, axis=1) for k in range(n)], axis=1
+            [np.sum(weights(basis[k]) * (t - basis[k]) ** 2, axis=1) for k in range(n)],
+            axis=1,
         )
         pair_chi2 = np.full((len(t), len(pairs)), np.inf)
         pair_f = np.zeros((len(t), len(pairs)))
@@ -1257,7 +1300,9 @@ def map_pixels(
             w = weights(basis[k] + f * d)
             pair_chi2[:, p] = np.sum(w * (t - basis[k] - f * d) ** 2, axis=1)
             pair_f[:, p] = f[:, 0]
-            pair_error[:, p] = 1.0 / np.sqrt(np.maximum(np.sum(w * d * d, axis=1), _TINY))
+            pair_error[:, p] = 1.0 / np.sqrt(
+                np.maximum(np.sum(w * d * d, axis=1), _TINY)
+            )
 
         rows = np.arange(len(t))
         best_single = single.argmin(1)
@@ -1405,9 +1450,16 @@ def segment(
     transmission = global_transmission(coarse_sample, coarse_empty, inner)
 
     directions, eigenvalues, edge = signal_directions(
-        coarse_sample, coarse_empty, inner, transmission, config.pool, config.pixel_scale
+        coarse_sample,
+        coarse_empty,
+        inner,
+        transmission,
+        config.pool,
+        config.pixel_scale,
     )
-    residuals = whitened_residuals(coarse_sample, coarse_empty, transmission, config.pixel_scale)
+    residuals = whitened_residuals(
+        coarse_sample, coarse_empty, transmission, config.pixel_scale
+    )
     scores = smooth_within(residuals @ directions.T, inner, config.smoothing)
 
     labels = np.full(beam.shape, DARK, dtype=int)
@@ -1415,7 +1467,9 @@ def segment(
     labels = majority_filter(labels, inner, config.majority_size)
     labels = absorb_small_regions(labels, inner, config.min_region_pixels)
     reference = (
-        open_level(sample, empty, labels, inner, exposure) if config.merge_background else None
+        open_level(sample, empty, labels, inner, exposure)
+        if config.merge_background
+        else None
     )
     labels, merges = merge_similar_regions(
         sample,
@@ -1436,7 +1490,10 @@ def segment(
             core = region_core(inner & (labels == value), config.erosion)
             sums[int(value)] = (sample[core].sum(0), empty[core].sum(0))
         boundaries = find_boundaries(
-            sums, config.boundary_sigma, np.where(inner, labels, DARK), config.boundary_width
+            sums,
+            config.boundary_sigma,
+            np.where(inner, labels, DARK),
+            config.boundary_width,
         )
     boundary_mask = (inner & np.isin(labels, [b[0] for b in boundaries])) | penumbra
     labels = renumber(labels, inner & ~boundary_mask)
@@ -1474,10 +1531,18 @@ def segment(
     if config.pixel_map and sections:
         bases = [_summed(spectra, group, exposure) for group in groups]
         fractions, uncertainties, pixel_chi2 = map_pixels(
-            sample, empty, bases, beam, exposure, config.energy_binning, config.mix_penalty
+            sample,
+            empty,
+            bases,
+            beam,
+            exposure,
+            config.energy_binning,
+            config.mix_penalty,
         )
         section_labels = split_groups(
-            section_map(fractions, sections, beam, config.section_threshold), labels, groups
+            section_map(fractions, sections, beam, config.section_threshold),
+            labels,
+            groups,
         )
 
     return Segmentation(
@@ -1553,7 +1618,9 @@ def pseudo_counts(
     t = np.asarray(transmission, dtype=float)
     s = np.asarray(uncertainty, dtype=float)
     if t.shape != s.shape:
-        raise ValueError(f"The transmission and uncertainty differ in shape: {t.shape} and {s.shape}.")
+        raise ValueError(
+            f"The transmission and uncertainty differ in shape: {t.shape} and {s.shape}."
+        )
     shape = t.shape
     t = t.reshape(-1, shape[-1])
     s = s.reshape(-1, shape[-1])
@@ -1615,7 +1682,9 @@ def segment_normalised(
     return segment(sample, empty, shape, config, exposure=1.0)
 
 
-def save_segmentation(path: str | Path, result: Segmentation, x_bins: np.ndarray) -> None:
+def save_segmentation(
+    path: str | Path, result: Segmentation, x_bins: np.ndarray
+) -> None:
     """Save the regions and their spectra.
 
     The file holds ``spectra_samples`` (one transmission per region) and
@@ -1650,8 +1719,12 @@ def save_segmentation(path: str | Path, result: Segmentation, x_bins: np.ndarray
     np.savez(
         path,
         **extra,
-        spectra_samples=np.array([s.transmission for s in result.spectra]).reshape(n, -1),
-        spectra_uncertainties=np.array([s.uncertainty for s in result.spectra]).reshape(n, -1),
+        spectra_samples=np.array([s.transmission for s in result.spectra]).reshape(
+            n, -1
+        ),
+        spectra_uncertainties=np.array([s.uncertainty for s in result.spectra]).reshape(
+            n, -1
+        ),
         sample_counts=np.array([s.sample for s in result.spectra]).reshape(n, -1),
         empty_counts=np.array([s.empty for s in result.spectra]).reshape(n, -1),
         region_pixels=np.array([s.n_pixels for s in result.spectra], dtype=int),
@@ -1740,7 +1813,9 @@ def _load_counts(path: Path, key: str | None):
     return counts, shape, x_bins, workspace_frames(ws)
 
 
-def plot_segmentation(path: str | Path, result: Segmentation, x_bins: np.ndarray) -> None:
+def plot_segmentation(
+    path: str | Path, result: Segmentation, x_bins: np.ndarray
+) -> None:
     """Draw the regions, the section map, the spectra and the share maps."""
     import matplotlib
 
@@ -1756,7 +1831,11 @@ def plot_segmentation(path: str | Path, result: Segmentation, x_bins: np.ndarray
             interpolation="nearest",
         )
         axes.imshow(
-            np.ma.masked_less(labels, 0), cmap="tab10", vmin=0, vmax=9, interpolation="nearest"
+            np.ma.masked_less(labels, 0),
+            cmap="tab10",
+            vmin=0,
+            vmax=9,
+            interpolation="nearest",
         )
 
     centres = 0.5 * (x_bins[1:] + x_bins[:-1])
@@ -1780,7 +1859,11 @@ def plot_segmentation(path: str | Path, result: Segmentation, x_bins: np.ndarray
         tag = " (open beam)" if result.open_beam[value] else ""
         for region, parts, weights, _ in result.mixtures:
             if region == value:
-                tag += " (like " + " + ".join(f"{w:.2f}x{p}" for p, w in zip(parts, weights)) + ")"
+                tag += (
+                    " (like "
+                    + " + ".join(f"{w:.2f}x{p}" for p, w in zip(parts, weights))
+                    + ")"
+                )
         spectra.plot(
             centres,
             spectrum.transmission,
@@ -1794,9 +1877,13 @@ def plot_segmentation(path: str | Path, result: Segmentation, x_bins: np.ndarray
     spectra.legend()
     for k, value in enumerate(result.sections if mapped else []):
         axes = figure.add_subplot(rows, columns, columns + 1 + k)
-        image = axes.imshow(result.fractions[..., k], vmin=0, vmax=1, interpolation="nearest")
+        image = axes.imshow(
+            result.fractions[..., k], vmin=0, vmax=1, interpolation="nearest"
+        )
         group = result.section_groups[k] if result.section_groups else [value]
-        axes.set_title(f"share of region{'s' if len(group) > 1 else ''} {group} in each pixel")
+        axes.set_title(
+            f"share of region{'s' if len(group) > 1 else ''} {group} in each pixel"
+        )
         figure.colorbar(image, ax=axes, fraction=0.046)
     figure.tight_layout()
     figure.savefig(path, dpi=100)
@@ -1809,8 +1896,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Find the regions of an imaging run with distinct spectra.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--sample", type=Path, default=None, help="The sample run (.nxs, or .npz).")
-    parser.add_argument("--empty", type=Path, default=None, help="The empty run (.nxs, or .npz).")
+    parser.add_argument(
+        "--sample", type=Path, default=None, help="The sample run (.nxs, or .npz)."
+    )
+    parser.add_argument(
+        "--empty", type=Path, default=None, help="The empty run (.nxs, or .npz)."
+    )
     parser.add_argument(
         "--normalised",
         type=Path,
@@ -1825,11 +1916,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="The sample-detector distance used to convert a --normalised map from "
         "time of flight to energy.",
     )
-    parser.add_argument("--sample-key", default=None, help="The array to use from a sample .npz.")
-    parser.add_argument("--empty-key", default=None, help="The array to use from an empty .npz.")
-    parser.add_argument("--shape", type=int, nargs=2, default=None, help="Detector rows and columns.")
-    parser.add_argument("--output", required=True, type=Path, help="The .npz file to write.")
-    parser.add_argument("--plot", type=Path, default=None, help="A .png of the regions to write.")
+    parser.add_argument(
+        "--sample-key", default=None, help="The array to use from a sample .npz."
+    )
+    parser.add_argument(
+        "--empty-key", default=None, help="The array to use from an empty .npz."
+    )
+    parser.add_argument(
+        "--shape", type=int, nargs=2, default=None, help="Detector rows and columns."
+    )
+    parser.add_argument(
+        "--output", required=True, type=Path, help="The .npz file to write."
+    )
+    parser.add_argument(
+        "--plot", type=Path, default=None, help="A .png of the regions to write."
+    )
     parser.add_argument(
         "--exposure",
         type=float,
@@ -1865,17 +1966,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         "penumbra_fraction",
     ):
         value = getattr(defaults, name)
-        parser.add_argument(f"--{name.replace('_', '-')}", type=type(value), default=value)
+        parser.add_argument(
+            f"--{name.replace('_', '-')}", type=type(value), default=value
+        )
     args = parser.parse_args(argv)
     if (args.normalised is None) == (args.sample is None or args.empty is None):
         parser.error("give either --sample and --empty, or --normalised")
     config = SegmentationConfig(
-        **{name: getattr(args, name) for name in SegmentationConfig.__dataclass_fields__ if hasattr(args, name)}
+        **{
+            name: getattr(args, name)
+            for name in SegmentationConfig.__dataclass_fields__
+            if hasattr(args, name)
+        }
     )
 
     if args.normalised is not None:
         try:
-            transmission, uncertainty, map_shape, x_bins = load_normalised(args.normalised, args.l2)
+            transmission, uncertainty, map_shape, x_bins = load_normalised(
+                args.normalised, args.l2
+            )
         except Exception as exc:  # Mantid raises its own errors
             print(f"Error: could not load the map: {exc}", file=sys.stderr)
             return 1
@@ -1883,7 +1992,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = segment_normalised(transmission, uncertainty, shape, config)
     else:
         try:
-            sample, sample_shape, x_bins, sample_frames = _load_counts(args.sample, args.sample_key)
+            sample, sample_shape, x_bins, sample_frames = _load_counts(
+                args.sample, args.sample_key
+            )
             empty, _, _, empty_frames = _load_counts(args.empty, args.empty_key)
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: could not load the runs: {exc}", file=sys.stderr)
@@ -1891,7 +2002,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         shape = tuple(args.shape) if args.shape else sample_shape
         exposure = args.exposure
         if exposure is None:
-            exposure = sample_frames / empty_frames if sample_frames and empty_frames else 1.0
+            exposure = (
+                sample_frames / empty_frames if sample_frames and empty_frames else 1.0
+            )
         print(f"exposure of the sample run relative to the empty run: {exposure:.4f}")
         result = segment(sample, empty, shape, config, exposure)
     save_segmentation(args.output, result, x_bins)
@@ -1906,15 +2019,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     for kept, absorbed, chi2 in result.merges:
         print(f"merged cluster {absorbed} into {kept} (chi2/dof {chi2:.2f})")
     for region, parts, chi2 in result.boundaries:
-        print(f"cluster {region} is a boundary, a mix of clusters {list(parts)} (chi2/dof {chi2:.2f})")
+        print(
+            f"cluster {region} is a boundary, a mix of clusters {list(parts)} (chi2/dof {chi2:.2f})"
+        )
     print(f"{int(np.sum(result.labels == BOUNDARY))} boundary pixels left out")
     for region, parts, weights, chi2 in result.mixtures:
         mix = " + ".join(f"{w:.2f} x region {p}" for p, w in zip(parts, weights))
-        print(f"region {region} looks like {mix} (chi2/dof {chi2:.2f}); kept as a section")
+        print(
+            f"region {region} looks like {mix} (chi2/dof {chi2:.2f}); kept as a section"
+        )
     print(f"sections, as groups of regions: {result.section_groups}")
     if result.section_labels is not None:
         counts = {
-            value: int(np.sum(result.section_labels == value)) for value in range(result.n_regions)
+            value: int(np.sum(result.section_labels == value))
+            for value in range(result.n_regions)
         }
         mixed = int(np.sum(result.section_labels == BOUNDARY))
         print(f"section map, pixels per section: {counts}, mixed: {mixed}")

@@ -51,7 +51,67 @@ DEFAULT_FLIGHT_PATH_RANGE = (22.8, 23.7)
 # 500 eV (Y and Pb have none). The candidates for the calibration should
 # be broad, not just the elements a classifier knows, because an unknown
 # element is exactly what the calibration must not be misled by.
-ALL_CANDIDATES = ["Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Rb", "Sr", "Zr", "Nb", "Mo", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg", "Tl", "Bi", "Th", "U"]
+ALL_CANDIDATES = [
+    "Sc",
+    "Ti",
+    "V",
+    "Cr",
+    "Mn",
+    "Fe",
+    "Co",
+    "Ni",
+    "Cu",
+    "Zn",
+    "Ga",
+    "Ge",
+    "As",
+    "Se",
+    "Br",
+    "Rb",
+    "Sr",
+    "Zr",
+    "Nb",
+    "Mo",
+    "Ru",
+    "Rh",
+    "Pd",
+    "Ag",
+    "Cd",
+    "In",
+    "Sn",
+    "Sb",
+    "Te",
+    "I",
+    "Cs",
+    "Ba",
+    "La",
+    "Ce",
+    "Pr",
+    "Nd",
+    "Sm",
+    "Eu",
+    "Gd",
+    "Tb",
+    "Dy",
+    "Ho",
+    "Er",
+    "Tm",
+    "Yb",
+    "Lu",
+    "Hf",
+    "Ta",
+    "W",
+    "Re",
+    "Os",
+    "Ir",
+    "Pt",
+    "Au",
+    "Hg",
+    "Tl",
+    "Bi",
+    "Th",
+    "U",
+]
 
 
 def scales_for(
@@ -91,9 +151,7 @@ class ScaleEstimate:
     profile: np.ndarray
 
 
-def rescale(
-    spectra: np.ndarray, centres: np.ndarray, scale: float
-) -> np.ndarray:
+def rescale(spectra: np.ndarray, centres: np.ndarray, scale: float) -> np.ndarray:
     """Move spectra recorded with an energy axis off by ``scale`` to the true one.
 
     A dip at the true energy ``E`` was recorded at ``scale * E``, so the
@@ -196,7 +254,9 @@ def scale_profile(
         try:
             solution = np.linalg.solve(normal, rhs[:, :, None])[:, :, 0]
         except np.linalg.LinAlgError:
-            solution = np.stack([np.linalg.lstsq(a, r, rcond=None)[0] for a, r in zip(normal, rhs)])
+            solution = np.stack(
+                [np.linalg.lstsq(a, r, rcond=None)[0] for a, r in zip(normal, rhs)]
+            )
         chi = float(y @ y) - np.einsum("ij,ij->i", solution, rhs)
         chi = np.where(solution[:, 2] < 0, floor, np.maximum(chi, 0.0))
         j = int(np.argmin(chi))
@@ -204,7 +264,9 @@ def scale_profile(
     return best, which
 
 
-def _minimum(scales: np.ndarray, profile: np.ndarray, dof: float) -> tuple[float, float]:
+def _minimum(
+    scales: np.ndarray, profile: np.ndarray, dof: float
+) -> tuple[float, float]:
     """The minimum of a profile, refined by a parabola, and its uncertainty."""
     i = int(np.argmin(profile))
     if 0 < i < len(scales) - 1:
@@ -254,7 +316,9 @@ def estimate_scale(
     """
     spectra = np.atleast_2d(np.asarray(spectra, dtype=float))
     errors = np.atleast_2d(np.asarray(errors, dtype=float))
-    skip = np.zeros(len(spectra), dtype=bool) if skip is None else np.asarray(skip, bool)
+    skip = (
+        np.zeros(len(spectra), dtype=bool) if skip is None else np.asarray(skip, bool)
+    )
     total = np.zeros(scales.size)
     dof = 0.0
     sections = []
@@ -314,7 +378,9 @@ def element_templates(generator, symbols: Sequence[str], n_densities: int = 4) -
         if found is None:
             continue
         for density in np.geomspace(found[0] * 3.0, found[1], n_densities):
-            templates[f"{symbol}@{density:.0e}"] = generator.transmission([symbol], [density])
+            templates[f"{symbol}@{density:.0e}"] = generator.transmission(
+                [symbol], [density]
+            )
     return templates
 
 
@@ -345,7 +411,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--segmentation", required=True, nargs="+", type=Path)
-    parser.add_argument("--dictionary", type=Path, default=Path("dictionary_all_elements.npz"))
+    parser.add_argument(
+        "--dictionary", type=Path, default=Path("dictionary_all_elements.npz")
+    )
     parser.add_argument(
         "--candidates",
         nargs="+",

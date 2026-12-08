@@ -26,7 +26,14 @@ try:
 except FileNotFoundError:
     DATABASE_ROOT = None
 
-KAERI_CACHE = Path(__file__).parent.parent / "src" / "nrti_analysis" / "endf_data" / ".cache" / "endf"
+KAERI_CACHE = (
+    Path(__file__).parent.parent
+    / "src"
+    / "nrti_analysis"
+    / "endf_data"
+    / ".cache"
+    / "endf"
+)
 
 
 def _load_kaeri(name):

@@ -92,7 +92,9 @@ def deepest_dip(
     if used.sum() < 3 * binning:
         return 0.0
     values, variances = _combine(depth[used], variance[used], binning)
-    baseline = ndimage.median_filter(values, size=min(window, values.size), mode="nearest")
+    baseline = ndimage.median_filter(
+        values, size=min(window, values.size), mode="nearest"
+    )
     return float(np.max((baseline - values) / np.sqrt(variances)))
 
 
@@ -137,9 +139,14 @@ def separate_layer(
     """
     top, base = np.asarray(top, float), np.asarray(base, float)
     used = (
-        np.isfinite(top) & np.isfinite(base) & (top > 0) & (base > 0)
-        & np.isfinite(top_error) & np.isfinite(base_error)
-        & (top_error > 0) & (base_error > 0)
+        np.isfinite(top)
+        & np.isfinite(base)
+        & (top > 0)
+        & (base > 0)
+        & np.isfinite(top_error)
+        & np.isfinite(base_error)
+        & (top_error > 0)
+        & (base_error > 0)
     )
     y = np.where(used, np.log(np.where(used, top, 1.0)), np.nan)
     x = np.where(used, np.log(np.where(used, base, 1.0)), np.nan)
@@ -147,7 +154,14 @@ def separate_layer(
     vx = np.where(used, (base_error / np.where(used, base, 1.0)) ** 2, np.nan)
 
     nan = np.full(top.shape, np.nan)
-    empty = {"layer": nan, "depth": nan, "variance": nan, "k": 0.0, "explained": 0.0, "dip": 0.0}
+    empty = {
+        "layer": nan,
+        "depth": nan,
+        "variance": nan,
+        "k": 0.0,
+        "explained": 0.0,
+        "dip": 0.0,
+    }
     if used.sum() < 10:
         return empty
 
@@ -223,7 +237,9 @@ def find_layers(
         for base in candidates:
             if base == top:
                 continue
-            result = separate_layer(spectra[top], errors[top], spectra[base], errors[base])
+            result = separate_layer(
+                spectra[top], errors[top], spectra[base], errors[base]
+            )
             if best is None or result["explained"] > best[1]["explained"]:
                 best = (base, result)
         if best is None:
@@ -277,7 +293,7 @@ def classify_sections(
         spectra = np.asarray(data["spectra_samples"], dtype=float)
         open_beam = np.asarray(data["open_beam"], dtype=bool)
         pixels = np.asarray(data["region_pixels"], dtype=int)
-        mixture = data["mixture_of_region"] if "mixture_of_region" in data else None
+        mixture = data.get("mixture_of_region")
         errors = (
             np.asarray(data["spectra_uncertainties"], dtype=float)
             if "spectra_uncertainties" in data
@@ -287,7 +303,9 @@ def classify_sections(
 
     if energy_scale != 1.0:
         if edges is None:
-            raise ValueError("The file has no x_bins, so its energy axis cannot be rescaled.")
+            raise ValueError(
+                "The file has no x_bins, so its energy axis cannot be rescaled."
+            )
         centres = np.sqrt(edges[1:] * edges[:-1])
         spectra = rescale(spectra, centres, energy_scale)
         if errors is not None:
@@ -302,7 +320,9 @@ def classify_sections(
         }
         if mixture is not None and np.any(mixture[region] > 0):
             record["mix_of"] = {
-                int(j): round(float(w), 3) for j, w in enumerate(mixture[region]) if w > 0
+                int(j): round(float(w), 3)
+                for j, w in enumerate(mixture[region])
+                if w > 0
             }
         records.append(record)
 
@@ -317,8 +337,12 @@ def classify_sections(
         for region, name, p, s in zip(wanted, predictions, probabilities, spreads):
             order = np.argsort(p)[::-1][:top]
             records[region]["element"] = name
-            records[region]["probabilities"] = {classes[i]: round(float(p[i]), 3) for i in order}
-            records[region]["spread"] = {classes[i]: round(float(s[i]), 3) for i in order}
+            records[region]["probabilities"] = {
+                classes[i]: round(float(p[i]), 3) for i in order
+            }
+            records[region]["spread"] = {
+                classes[i]: round(float(s[i]), 3) for i in order
+            }
 
     if layers and errors is not None:
         found = find_layers(spectra, errors, open_beam, sigma=layer_sigma)
@@ -336,7 +360,9 @@ def classify_sections(
                 # material leaves a residue shaped like the base's
                 # resonances. A layer that looks like its base is most
                 # likely that, not a new material.
-                same = set(name.split("+")) <= set(records[base].get("element", "").split("+"))
+                same = set(name.split("+")) <= set(
+                    records[base].get("element", "").split("+")
+                )
                 records[t]["layer"] = {
                     "over": base,
                     "k": round(float(found[t]["k"]), 3),
@@ -366,10 +392,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
-        "--segmentation", required=True, nargs="+", type=Path, help="The segmentation .npz files."
+        "--segmentation",
+        required=True,
+        nargs="+",
+        type=Path,
+        help="The segmentation .npz files.",
     )
-    parser.add_argument("--model", required=True, type=Path, help="The network from scripts/train_cnn.py.")
-    parser.add_argument("--output", type=Path, default=None, help="A JSON file of the results.")
+    parser.add_argument(
+        "--model",
+        required=True,
+        type=Path,
+        help="The network from scripts/train_cnn.py.",
+    )
+    parser.add_argument(
+        "--output", type=Path, default=None, help="A JSON file of the results."
+    )
     parser.add_argument(
         "--threshold",
         type=float,
@@ -422,7 +459,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "to the network's classes.",
     )
     args = parser.parse_args(argv)
-    if args.flight_path is not None and len(args.flight_path) not in (1, len(args.segmentation)):
+    if args.flight_path is not None and len(args.flight_path) not in (
+        1,
+        len(args.segmentation),
+    ):
         parser.error("give one --flight-path, or one per segmentation file")
 
     try:
@@ -514,9 +554,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             probabilities = _format(record)
             mix = ""
             if "mix_of" in record:
-                mix = " [looks like " + " + ".join(
-                    f"{w:.2f} x section {j}" for j, w in record["mix_of"].items()
-                ) + "]"
+                mix = (
+                    " [looks like "
+                    + " + ".join(
+                        f"{w:.2f} x section {j}" for j, w in record["mix_of"].items()
+                    )
+                    + "]"
+                )
             print(f"{head}: {record['element']} ({probabilities}){mix}")
             if "layer" in record:
                 layer = record["layer"]
@@ -526,8 +570,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"(k {layer['k']:.2f}, explains {layer['explained']:.0%}, "
                     f"dip {layer['dip_sigma']:.0f} sigma): "
                     f"{layer['element']} ({layer_probabilities})"
-                    + (" - the base's own element, so most likely a thickness difference"
-                       if layer["same_as_base"] else "")
+                    + (
+                        " - the base's own element, so most likely a thickness difference"
+                        if layer["same_as_base"]
+                        else ""
+                    )
                 )
             if record["region"] in searches:
                 found = searches[record["region"]]

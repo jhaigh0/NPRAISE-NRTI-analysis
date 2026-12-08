@@ -45,7 +45,9 @@ BINS = np.arange(N_BINS)
 
 def _dips(centres, depth, width=2.5):
     """A transmission with Gaussian dips at the given bins."""
-    optical_depth = sum(depth * np.exp(-0.5 * ((BINS - c) / width) ** 2) for c in centres)
+    optical_depth = sum(
+        depth * np.exp(-0.5 * ((BINS - c) / width) ** 2) for c in centres
+    )
     return np.exp(-optical_depth)
 
 
@@ -109,7 +111,9 @@ class BuildingBlockTests(unittest.TestCase):
         sample = self.rng.poisson(flux * MATERIAL_A).astype(float)
         beam = np.ones((SIZE, SIZE), dtype=bool)
         transmission = sample[beam].sum(0) / empty[beam].sum(0)
-        directions, eigenvalues, edge = signal_directions(sample, empty, beam, transmission, 3)
+        directions, eigenvalues, edge = signal_directions(
+            sample, empty, beam, transmission, 3
+        )
         self.assertEqual(directions.shape[0], 0)
         self.assertLess(eigenvalues[0], edge)
 
@@ -158,14 +162,16 @@ class BuildingBlockTests(unittest.TestCase):
         beam = np.ones((SIZE, SIZE), dtype=bool)
         common = sample[beam].sum(0) / empty[beam].sum(0)
         kept, _, _ = signal_directions(sample, empty, beam, common, 1)
-        divided, _, _ = signal_directions(sample, empty, beam, common, 1, pixel_scale=True)
+        divided, _, _ = signal_directions(
+            sample, empty, beam, common, 1, pixel_scale=True
+        )
         self.assertEqual(kept.shape[0], 1)
         self.assertEqual(divided.shape[0], 0)
 
     def test_different_materials_compare_as_different(self):
         flux = np.full(N_BINS, 3000.0)
         empty = self.rng.poisson(flux).astype(float)
-        chi2, dof = compare_spectra(
+        chi2, _dof = compare_spectra(
             self.rng.poisson(flux * MATERIAL_A).astype(float),
             empty,
             self.rng.poisson(flux * MATERIAL_B).astype(float),
@@ -177,7 +183,9 @@ class BuildingBlockTests(unittest.TestCase):
         flux = np.full(N_BINS, 5000.0)
 
         def counts(t):
-            return self.rng.poisson(flux * t).astype(float), self.rng.poisson(flux).astype(float)
+            return self.rng.poisson(flux * t).astype(float), self.rng.poisson(
+                flux
+            ).astype(float)
 
         edge = counts(0.4 * MATERIAL_A + 0.6 * OPEN)
         chi2, weights = mixture_fit(edge, [counts(MATERIAL_A), counts(OPEN)])
@@ -188,7 +196,9 @@ class BuildingBlockTests(unittest.TestCase):
         flux = np.full(N_BINS, 5000.0)
 
         def counts(t):
-            return self.rng.poisson(flux * t).astype(float), self.rng.poisson(flux).astype(float)
+            return self.rng.poisson(flux * t).astype(float), self.rng.poisson(
+                flux
+            ).astype(float)
 
         edge = counts(0.4 * MATERIAL_A + 0.6 * OPEN)
         chi2, _ = mixture_fit(counts(MATERIAL_A), [edge, counts(OPEN)])
@@ -198,7 +208,9 @@ class BuildingBlockTests(unittest.TestCase):
         flux = np.full(N_BINS, 5000.0)
 
         def counts(t):
-            return self.rng.poisson(flux * t).astype(float), self.rng.poisson(flux).astype(float)
+            return self.rng.poisson(flux * t).astype(float), self.rng.poisson(
+                flux
+            ).astype(float)
 
         chi2, _ = mixture_fit(counts(MATERIAL_B), [counts(MATERIAL_A), counts(OPEN)])
         self.assertGreater(chi2, 2.0)
@@ -223,7 +235,9 @@ class BuildingBlockTests(unittest.TestCase):
         self.assertGreater(chi2, 2.0)
 
     def test_an_extra_broad_absorber_is_not_a_change_of_thickness(self):
-        chi2, _ = compare_thickness(*self._pair(0.97 * MATERIAL_A, MATERIAL_A, flux=20000.0))
+        chi2, _ = compare_thickness(
+            *self._pair(0.97 * MATERIAL_A, MATERIAL_A, flux=20000.0)
+        )
         self.assertGreater(chi2, 2.0)
 
     def test_a_different_material_is_not_a_change_of_thickness(self):
@@ -242,7 +256,9 @@ class BuildingBlockTests(unittest.TestCase):
 
     def test_a_hole_is_not_background(self):
         hole = 0.6 * MATERIAL_A + 0.4 * OPEN
-        chi2, _ = compare_thickness(*self._pair(hole, MATERIAL_A, flux=20000.0), reference=OPEN)
+        chi2, _ = compare_thickness(
+            *self._pair(hole, MATERIAL_A, flux=20000.0), reference=OPEN
+        )
         self.assertGreater(chi2, 2.0)
 
     def test_background_does_not_hide_a_broad_absorber(self):
@@ -266,7 +282,9 @@ class BuildingBlockTests(unittest.TestCase):
         labels = np.array([[0, 1]])
         mask = np.ones((1, 2), dtype=bool)
         np.testing.assert_allclose(open_level(sample, empty, labels, mask), [1.0, 1.0])
-        np.testing.assert_allclose(open_level(sample, empty, labels, mask, 0.5), [2.0, 2.0])
+        np.testing.assert_allclose(
+            open_level(sample, empty, labels, mask, 0.5), [2.0, 2.0]
+        )
 
     def test_a_strip_between_two_regions_lies_between_them(self):
         a = np.zeros((30, 30), dtype=bool)
@@ -301,7 +319,8 @@ class BuildingBlockTests(unittest.TestCase):
         spectrum = sum_region(sample, empty, region)
         np.testing.assert_allclose(spectrum.transmission, [1.0, 0.5])
         np.testing.assert_allclose(
-            spectrum.uncertainty, [1.0 * np.sqrt(1 / 4 + 1 / 4), 0.5 * np.sqrt(1 / 4 + 1 / 8)]
+            spectrum.uncertainty,
+            [1.0 * np.sqrt(1 / 4 + 1 / 4), 0.5 * np.sqrt(1 / 4 + 1 / 8)],
         )
         self.assertEqual(spectrum.n_pixels, 2)
         halved = sum_region(sample, empty, region, exposure=0.5)
@@ -377,7 +396,10 @@ class SegmentTests(unittest.TestCase):
         core is pure is tested separately.
         """
         pure = truth > 0.5
-        overlaps = [_overlap(self.result.labels == r, pure) for r in range(self.result.n_regions)]
+        overlaps = [
+            _overlap(self.result.labels == r, pure)
+            for r in range(self.result.n_regions)
+        ]
         best = int(np.argmax(overlaps))
         return best, overlaps[best]
 
@@ -421,7 +443,9 @@ class SegmentTests(unittest.TestCase):
     def test_the_section_map_is_sharper_than_the_regions(self):
         result = self.result
         self.assertEqual(len(result.sections), 3)
-        np.testing.assert_allclose(np.nansum(result.fractions, -1)[self.beam], 1.0, atol=1e-3)
+        np.testing.assert_allclose(
+            np.nansum(result.fractions, -1)[self.beam], 1.0, atol=1e-3
+        )
         labelled = 0
         for area in self.truth:
             region, _ = self._match(area)
@@ -478,7 +502,9 @@ class WorkspaceTests(unittest.TestCase):
 def _spectrum(rng, transmission, flux):
     empty = rng.poisson(np.full(N_BINS, flux)).astype(float)
     sample = rng.poisson(flux * transmission).astype(float)
-    return RegionSpectrum(sample / np.maximum(empty, 1), np.zeros(N_BINS), sample, empty, 100)
+    return RegionSpectrum(
+        sample / np.maximum(empty, 1), np.zeros(N_BINS), sample, empty, 100
+    )
 
 
 class PixelMapTests(unittest.TestCase):
@@ -567,7 +593,9 @@ class ExposureTests(unittest.TestCase):
         result = segment(sample, empty, exposure=0.5)
         self.assertEqual(result.n_regions, 3)
         pure_open = truth[0] > 0.5
-        open_region = int(np.argmax([np.sum(result.labels[pure_open] == r) for r in range(3)]))
+        open_region = int(
+            np.argmax([np.sum(result.labels[pure_open] == r) for r in range(3)])
+        )
         self.assertTrue(result.open_beam[open_region])
         spectrum = result.spectra[open_region]
         self.assertAlmostEqual(float(np.mean(spectrum.transmission)), 1.0, delta=0.02)
@@ -614,12 +642,15 @@ class NormalisedTests(unittest.TestCase):
 
     def test_the_counts_give_back_the_transmission(self):
         inside = self.empty > 0
-        np.testing.assert_allclose(self.sample[inside] / self.empty[inside],
-                                   np.clip(self.t[inside], 0, None))
+        np.testing.assert_allclose(
+            self.sample[inside] / self.empty[inside], np.clip(self.t[inside], 0, None)
+        )
 
     def test_the_counts_give_back_the_uncertainty(self):
         inside = (self.empty > 0) & (self.t > 0.2)
-        implied = np.sqrt(self.t * (1 + self.t) / np.where(self.empty > 0, self.empty, 1))
+        implied = np.sqrt(
+            self.t * (1 + self.t) / np.where(self.empty > 0, self.empty, 1)
+        )
         ratio = np.median(implied[inside] / self.e[inside])
         self.assertAlmostEqual(ratio, 1.0, delta=0.1)
 

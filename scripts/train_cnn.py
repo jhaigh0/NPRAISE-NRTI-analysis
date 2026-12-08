@@ -633,7 +633,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     test_only = [(label, name) for label, name in TEST_ONLY.items() if name in profiles]
-    unmeasured = list(dict.fromkeys(args.unmeasured + [label for label, _ in test_only]))
+    unmeasured = list(
+        dict.fromkeys(args.unmeasured + [label for label, _ in test_only])
+    )
     unmeasured = [s for s in unmeasured if s not in symbols]
     try:
         generator = SyntheticGenerator.from_dictionary(

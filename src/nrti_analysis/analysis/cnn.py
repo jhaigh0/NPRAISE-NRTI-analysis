@@ -168,6 +168,7 @@ def build_model(
     model.feature_kind = features
     return model
 
+
 def save_model(
     model,
     path: str | Path,
