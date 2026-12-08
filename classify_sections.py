@@ -19,6 +19,13 @@ spectrum. When a section is another section with something on top (a Gd
 foil on Ta), dividing the two transmissions cancels what they share and
 leaves the layer, which is classified on its own (:func:`find_layers`).
 
+With ``--search``, each section is also searched for its elements by a
+greedy fit of the ENDF templates of every candidate element
+(:mod:`data_manipulation.element_search`). Unlike the CNN, the search is
+not limited to the elements the network was trained on, so the two
+together give a second opinion: the search for what is there, the CNN to
+confirm the elements it knows.
+
 Example::
 
     pixi run python -m data_manipulation.segmentation \\
@@ -46,6 +53,7 @@ from data_manipulation.energy_calibration import (
     rescale,
     scales_for,
 )
+from data_manipulation.element_search import search_sections
 from train_cnn import load_model, member_probabilities, predict
 
 
@@ -404,7 +412,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--dictionary",
         type=Path,
         default=Path("dictionary_all_elements.npz"),
-        help="The dictionary the candidates for --calibrate come from.",
+        help="The dictionary the candidates for --calibrate and --search come from.",
+    )
+    parser.add_argument(
+        "--search",
+        action="store_true",
+        help="Also search each section for its elements by a greedy fit of the ENDF "
+        "templates of every candidate element (element_search), which is not limited "
+        "to the network's classes.",
     )
     args = parser.parse_args(argv)
     if args.flight_path is not None and len(args.flight_path) not in (1, len(args.segmentation)):
@@ -418,7 +433,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"the classes: {', '.join(classes)}")
 
     templates = None
-    if args.calibrate:
+    if args.calibrate or args.search:
         # every element with resonances in range, not just the network's
         # classes: an element the network does not know would otherwise
         # be lined up with one it does, at an absurd scale
@@ -437,7 +452,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.flight_path is not None:
             length = args.flight_path[0 if len(args.flight_path) == 1 else index]
             scale = (args.used_flight_path / length) ** 2
-        elif templates is not None:
+        elif args.calibrate:
             try:
                 with np.load(path) as data:
                     edges = np.asarray(data["x_bins"], dtype=float)
@@ -472,6 +487,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: could not classify {path}: {exc}", file=sys.stderr)
             return 1
+        searches = {}
+        if args.search:
+            try:
+                for found in search_sections(path, templates, energy_scale=scale):
+                    if "search" in found:
+                        searches[found["region"]] = found["search"]
+            except (OSError, KeyError, ValueError) as exc:
+                print(f"Error: could not search {path}: {exc}", file=sys.stderr)
+                return 1
+            for record in records:
+                if record["region"] in searches:
+                    record["search"] = searches[record["region"]].to_dict()
         results[str(path)] = records
         print(f"\n{path.name}")
         if scale != 1.0:
@@ -501,6 +528,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"{layer['element']} ({layer_probabilities})"
                     + (" - the base's own element, so most likely a thickness difference"
                        if layer["same_as_base"] else "")
+                )
+            if record["region"] in searches:
+                found = searches[record["region"]]
+                print(
+                    f"    ENDF search: {found.summary()} (reduced chi2 "
+                    f"{found.reduced_chi2_start:.1f} -> {found.reduced_chi2_end:.1f})"
                 )
 
     if args.output is not None:

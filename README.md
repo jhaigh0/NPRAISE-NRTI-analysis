@@ -235,6 +235,48 @@ half the frames of its empty run. The steps are:
    `classify_sections.py` skips them.
 7. Every pixel is mapped to the sections at full resolution (see below).
 
+### Maps that are already normalised
+
+Some data are kept only as normalised maps: the sample divided by the
+empty run, one transmission and its uncertainty per pixel and bin, such as
+the files in `Normalised nGEM data/2Dmaps`. `--normalised` segments these
+instead of `--sample` and `--empty`:
+
+```bash
+pixi run python -m data_manipulation.segmentation \
+    --normalised "SnPbSb/SnPbSb_3f_1f_normMonitor.nxs" \
+    --output snpbsb_regions.npz --plot snpbsb_regions.png
+```
+
+A map in time of flight is converted to energy with the same conversion as
+the selections (`--l2`, 0.63 m by default). The steps above need counts,
+so the counts are put back from the uncertainties (`pseudo_counts`): for a
+ratio of two Poisson counts, `sigma**2 = T (1 + T) / O`, which gives the
+empty counts `O` and then `S = T O`. That fails where `T` is near zero (a
+black resonance) or the error is zero (outside the beam), so `O` is fitted
+as a pixel level times a flux spectrum, by medians over the bins where `T`
+is above 0.2. The transmissions are kept exactly; only the noise model is
+rebuilt, and on the 2Dmaps files a pixel's chi-squared per degree of
+freedom against its section comes out at 1.0 to 1.2, as it should.
+
+Around the beam of these maps there is a dim halo, with about 1/50 of the
+beam's flux and a transmission of 0.05 to 0.4 that changes smoothly with
+energy, which comes from the fall-off of the flux, not from a material.
+Pixels with less than 5 % of the bright beam's flux are put outside the
+beam. Results on the 2Dmaps files:
+
+| map | sections found |
+| --- | --- |
+| Sn letters on a bronze sheet | the letters "NS" and the top band (one section), the sheet (open beam) |
+| SnPbSb, 3 foils and 1 foil | the main area, the left and top strips, and a small patch of Au (109 pixels, CNN Au 0.78) |
+| SrTiO powder | the powder (open beam), the vertical strip (a dip near 3.5 eV) |
+| Cu and bronze | the main area and the top band, both flagged open beam (the Cu dips are weak) |
+
+In every map a thin strip along the edge of the beam square is also a
+section of its own, with a smooth, low spectrum: the edge of the aperture,
+not a material. Its flux is about a fifth of the beam's, too close to that
+of real strips near the edge (about 0.4) to cut it by flux.
+
 ### Sections, not pure materials
 
 A section is any area whose summed spectrum is distinct, whatever it is
@@ -1776,3 +1818,98 @@ is the size of the training set rather than the capacity of the network.
 > assigned to one of the seen ones. The physics-based fit in `fit_endf.py`
 > does not have this limitation, because it compares against the ENDF
 > library directly rather than learning a decision boundary.
+
+#### Searching for the elements of a section (open set)
+
+`data_manipulation/element_search.py` finds the elements of a spectrum
+without a list of expected ones. It tries every element with a visible
+resonance between 1 and 500 eV (the 59 of `ALL_CANDIDATES`), so it can
+find an element that no network was trained on.
+
+```bash
+pixi run python -m data_manipulation.element_search --segmentation regions.npz --output search.json
+pixi run -e ml python classify_sections.py --calibrate --search --segmentation regions.npz --model cnn.pt
+```
+
+The command line finds each run's energy scale first (as `--calibrate`
+does; `--flight-path` or `--no-calibrate` to override). With `--search`,
+`classify_sections.py` prints the search under the CNN's answer for each
+section, as a second opinion.
+
+**The model.** Each section is fitted in log transmission, where the
+absorption of the elements of a sample adds:
+
+    ln T(E) = baseline(E) + sum_j k_j ln T_j(E)
+
+- The baseline (a level, `ln E`, `(ln E)^2`, `(ln E)^3` and `E^-1/2`)
+  takes up everything without resonances: the level of the run (also
+  a wrong exposure), scattering, 1/v absorption and slow trends. With
+  only a level and a slope, Bi and Cd (no dips in range) were picked
+  just to bend the background.
+- `T_j` is an element's ENDF transmission at one of four thicknesses,
+  broadened like the measurement. The thickness closest in shape is
+  used, because black dips saturate.
+- `k_j` scales the optical depth and must be positive.
+- Each bin is weighted by `T/σ` (the error of `ln T`), and bins below
+  T = 0.003 are left out.
+
+**The search is greedy (forward selection).** Starting from the baseline
+alone, it adds whichever element lowers χ² most, refitting those already
+chosen with it. It stops when the best one left lowers χ² by less than
+25 (5σ) times the reduced χ² (at least 1). The scaling matters for strong
+spectra: when even the best model leaves a reduced χ² of 40 (the ENDF
+dips never match the measured ones exactly), the errors are effectively
+understated by √40. Without the scaling, every strong spectrum collected
+four or five spurious elements.
+
+The output lists the elements in the order they were found, with how
+much each lowered χ²: `Hf(8930) Zr(120)` means Hf alone lowered it by
+8930, and Zr then lowered it by a further 120.
+
+**Tentative elements (`?`).** An element added while the reduced χ² is
+still above 3 that lowers χ² by less than 5 % of the first element's
+improvement is flagged tentative. These are mostly the leftovers of a
+strong element's imperfect fit: Rh, Dy and Os after In (Rh's 1.26 eV
+dip is next to In's 1.46 eV one), and Gd in the Au sections.
+
+**Results**, with each run's fitted flight path:
+
+| run | section | search | CNN (10 elements, 0.5) |
+| --- | --- | --- | --- |
+| Gd-Ta | Gd section | Ta, Gd | Gd+Ta |
+| HgS | powder | Hg | Hg |
+| gold | holder | Mn | Mn |
+| In-Au | In sections | In, Rh? Dy? Os? Tm? | In |
+| EG1M, EG4S3 (new) | samples | Mn | Mn |
+| meteorite + Zr (new) | Zr pieces | **Hf, Zr** | none (no Hf or Zr class) |
+| W cylinder, Ta and Gd shapes (new) | background | Mo | none |
+| | right block, curved band | Ta (+ Tm, Au) | Ta |
+
+On the alloy selections (the `*_selection.nxs` spectra of the
+normalised 2D maps), the search finds all 20 expected elements (Cu+Zn
+in the five brass spectra, Cu+Sn in bronze, Sn+Sb in SnPbSb, Co+W+Mn+Mo
+in Havar, Nb), with 6 weak extras. A CNN trained with 16 elements (Sn,
+Sb, Co, W, Sr and Mo added from ENDF) finds 17 of them at its
+calibrated thresholds and 6 at 0.5. On the normalised maps, the search
+finds Cu+Sn in the bronze and the Sn letters, Sn+Sb in SnPbSb, and Sr
+in the SrTiO strip.
+
+On the new runs, nothing in the W run has the W resonances (no dip at
+18.8 or 7.6 eV), and the background has Mo dips at 44.7 and 71 eV. In
+the meteorite run, the pieces without dips (T ≈ 0.96) fit an iron-nickel
+meteorite, since Fe and Ni have no resonances in range.
+
+**Limitations.**
+
+- Elements without resonances between 1 and 500 eV (Fe, Ni, O, Si) go
+  into the baseline and cannot be found.
+- An element with few dips can be mistaken for another: the Cu standard
+  (about one dip below 500 eV) comes out as Ba.
+- When the main element is very strong and its fit is poor, extras
+  above 5 % of its improvement are not flagged (Tm and Au after Ta in
+  the W run, about 20 % of Ta's improvement). A better resolution model
+  would remove them at the source.
+- The greedy order matters when two elements share a dip: the first
+  one chosen takes it.
+- The amounts `k_j` are rough. Use the search to say which elements,
+  not how much (for that, see `fit_endf.py`).
