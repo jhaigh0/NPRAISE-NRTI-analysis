@@ -31,6 +31,8 @@ from pathlib import Path
 
 import numpy as np
 
+from nrti_analysis.paths import cache_dir as user_cache_dir
+
 from .local_endf import LocalENDFDatabase, RMatrixParameters
 from .resonance import total_cross_section
 from .rmatrix import rmatrix_total_cross_section
@@ -335,7 +337,7 @@ def build_templates(
         database = LocalENDFDatabase()
 
     if cache_dir is None:
-        cache_dir = Path(__file__).parent / ".cache" / "templates"
+        cache_dir = user_cache_dir("templates")
     cache_path = Path(cache_dir)
     if use_cache:
         cache_path.mkdir(parents=True, exist_ok=True)
@@ -549,7 +551,7 @@ def build_isotope_templates(
         database = LocalENDFDatabase()
 
     if cache_dir is None:
-        cache_dir = Path(__file__).parent / ".cache" / "templates"
+        cache_dir = user_cache_dir("templates")
     cache_path = Path(cache_dir)
     if use_cache:
         cache_path.mkdir(parents=True, exist_ok=True)

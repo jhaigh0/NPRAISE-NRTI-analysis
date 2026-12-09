@@ -7,6 +7,8 @@ from urllib.request import urlopen
 
 import periodictable
 
+from nrti_analysis.paths import cache_dir as user_cache_dir
+
 
 @dataclass
 class TotalCrossSectionData:
@@ -19,7 +21,7 @@ class ENDFDatabase:
     """Retrieve total neutron cross-section data from the KAERI ENDF/B-VIII.0 source."""
 
     def __init__(self):
-        self.cache_dir = Path(__file__).parent / ".cache" / "endf"
+        self.cache_dir = user_cache_dir("endf")
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._isotope_pattern = re.compile(r"^(?P<symbol>[A-Za-z]+)(?P<mass>\d+)$")
         self._known_isotopes = json.loads(

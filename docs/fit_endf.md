@@ -135,7 +135,7 @@ on the fine grid but only **51.0 barns** when it is evaluated on the
 measurement grid, and the niobium resonance at 378 eV loses a factor of
 2.3 (2147 barns down to 924).
 
-Templates are cached on disk under `src/nrti_analysis/endf_data/.cache/templates/`,
+Templates are cached on disk in the user's cache folder (`nrti_analysis.paths.cache_dir`),
 keyed by element, isotopes and energy grid.
 
 ### Step 2 — Convert the profile to a transmission

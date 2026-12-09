@@ -160,13 +160,17 @@ class LocalENDFDatabase:
     Parameters
     ----------
     root : str or pathlib.Path, optional
-        Path to the database root. If omitted, :func:`find_database_root`
-        is used to locate it relative to the current working directory.
+        Path to the database root. If omitted, it is found by
+        :func:`nrti_analysis.endf_data.download.database_root` (the
+        ``NRTI_ENDF_DIR`` variable, the current folder and its parents, or
+        the user's data folder), which downloads it on first use.
     """
 
     def __init__(self, root: str | Path | None = None):
         if root is None:
-            root = find_database_root()
+            from nrti_analysis.endf_data.download import database_root
+
+            root = database_root()
         self.root = Path(root)
         self.neutrons_dir = self.root / "neutrons"
 

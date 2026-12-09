@@ -4,7 +4,6 @@ import html
 import math
 import re
 import unittest
-from pathlib import Path
 
 import numpy as np
 
@@ -20,20 +19,14 @@ from nrti_analysis.endf_data.resonance import (
     wave_number,
 )
 from nrti_analysis.endf_data.rmatrix import rmatrix_total_cross_section
+from nrti_analysis.paths import cache_dir
 
 try:
     DATABASE_ROOT = find_database_root()
 except FileNotFoundError:
     DATABASE_ROOT = None
 
-KAERI_CACHE = (
-    Path(__file__).parent.parent
-    / "src"
-    / "nrti_analysis"
-    / "endf_data"
-    / ".cache"
-    / "endf"
-)
+KAERI_CACHE = cache_dir("endf")
 
 
 def _load_kaeri(name):

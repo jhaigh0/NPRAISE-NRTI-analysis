@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from nrti_analysis.endf_data.local_endf import LocalENDFDatabase
+from nrti_analysis.paths import cache_dir as user_cache_dir
 
 # The energy range that the nGEM measurements cover. A nuclide that has no
 # resonance in this range leaves no trace in the spectrum, so it cannot be
@@ -164,7 +165,7 @@ def scan_database(
         )
 
     if cache_dir is None:
-        cache_dir = Path(__file__).parent / ".cache" / "discovery"
+        cache_dir = user_cache_dir("discovery")
     cache_path = Path(cache_dir)
     if use_cache:
         cache_path.mkdir(parents=True, exist_ok=True)

@@ -33,6 +33,8 @@ from pathlib import Path
 
 import numpy as np
 
+from nrti_analysis.paths import cache_dir as user_cache_dir
+
 __all__ = [
     "BroadeningKey",
     "cache_path_for",
@@ -46,10 +48,11 @@ __all__ = [
 def default_cache_dir() -> Path:
     """Return the directory the cache is written to by default.
 
-    The cache lives next to the package, so that it is shared by every
-    script that uses it and survives between runs.
+    The cache is in the user's cache folder (:mod:`nrti_analysis.paths`),
+    so that it is shared by every script that uses it and survives between
+    runs.
     """
-    return Path(__file__).parent.parent / ".cache" / "broadened"
+    return user_cache_dir("broadened")
 
 
 class BroadeningKey:

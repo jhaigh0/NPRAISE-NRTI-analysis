@@ -14,6 +14,7 @@ dependencies = []
 [project.scripts]
 nrti-classify = "nrti_analysis.analysis.classify_sections:main"
 nrti-segment = "nrti_analysis.analysis.segmentation:main"
+nrti-download-endf = "nrti_analysis.endf_data.download:main"
 
 [tool.hatch.version]
 path = "src/nrti_analysis/__init__.py"

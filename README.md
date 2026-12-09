@@ -61,8 +61,9 @@ result.save_json("result.json")
 - A run already divided by its empty run is given as `normalised=` instead
   of `sample=` and `empty=`.
 - Only the segmentation always runs. Calibration and the fit need
-  `dictionary_all_elements.npz` (the `dictionary=` setting) and the local
-  ENDF database.
+  `dictionary_all_elements.npz` (the `dictionary=` setting) and the ENDF
+  database, which is downloaded the first time it is needed (see
+  [Locating the database](#locating-the-database)).
 - The settings of each method start with its name: `cnn_threshold`,
   `cnn_top`, ... and `fit_sigma`, `fit_max_elements`, ...
 - `result.sections` holds a record per section, with the CNN's answer
@@ -603,14 +604,32 @@ endf = { git = "https://github.com/paulromano/endf-python.git" }
 
 ### Locating the database
 
-`find_database_root()` searches the working directory and its parents for a
-directory containing `neutrons/n-*.endf`, so the usual layout
+Only the `neutrons` sublibrary of ENDF/B-VIII.0 is read. It is not shipped
+with the package; `LocalENDFDatabase()` looks for it in this order:
 
-````text
-../ENDF-B-VIII.0/ENDF-B-VIII.0/neutrons/n-063063.endf
+1. the folder in the `NRTI_ENDF_DIR` environment variable (e.g. a copy
+   shared by everyone on a machine);
+2. the working directory and its parents, so the usual development layout
+   `../ENDF-B-VIII.0/ENDF-B-VIII.0/neutrons/n-063063.endf` is found;
+3. the user's data folder (`%LOCALAPPDATA%\nrti-analysis` on Windows,
+   `~/.local/share/nrti-analysis` on Linux; `NRTI_DATA_DIR` moves it).
+
+When none has it, it is downloaded from the NNDC to the user's data folder:
+310 MB, about a minute, once. The file is checked against a pinned SHA-256.
+To download it ahead of time (e.g. before working offline), run
+
+````bash
+pixi run nrti-download-endf
 ````
 
-is found automatically. An explicit path can always be given instead:
+and set `NRTI_ENDF_DOWNLOAD=0` to get an error instead of a download.
+
+The caches (templates, broadening matrices, the discovery scan) are in the
+user's cache folder (`%LOCALAPPDATA%\nrti-analysis\cache` on Windows,
+`~/.cache/nrti-analysis` on Linux; `NRTI_CACHE_DIR` moves it), not in the
+package, and can be deleted at any time.
+
+An explicit path can always be given instead:
 
 ````python
 from nrti_analysis.endf_data.local_endf import LocalENDFDatabase
@@ -766,8 +785,8 @@ fitted broadening, and the fraction, areal density and correlation of each
 element.
 
 > [!NOTE]
-> The templates are cached on disk under
-> `src/nrti_analysis/endf_data/.cache/templates/`, so only the first run is slow.
+> The templates are cached on disk in the user's cache folder (see
+> [Locating the database](#locating-the-database)), so only the first run is slow.
 > Building the templates for all seven elements takes about fifteen seconds;
 > a cached run takes about a tenth of a second.
 
