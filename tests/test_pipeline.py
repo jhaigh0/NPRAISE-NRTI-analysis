@@ -15,6 +15,7 @@ import numpy as np
 
 from nrti_analysis import AnalysisResult, NRTIAnalysis
 from nrti_analysis.analysis.element_search import SearchResult
+from nrti_analysis.analysis.energy_calibration import ALL_CANDIDATES
 from nrti_analysis.analysis.segmentation import (
     SegmentationConfig,
     load_sections,
@@ -74,12 +75,14 @@ class SettingsTests(unittest.TestCase):
 
     def test_the_settings_are_plain_values(self):
         analysis = NRTIAnalysis(
-            sample=np.zeros((4, 4, 3)), empty=Path("e.nxs"), energy_range=(2.0, 300.0)
+            sample=np.zeros((4, 4, 3)),
+            empty=Path("e.nxs"),
+            fit_energy_range=(2.0, 300.0),
         )
         settings = json.loads(json.dumps(analysis.settings()))
         self.assertEqual(settings["sample"], "<array (4, 4, 3)>")
         self.assertEqual(settings["empty"], "e.nxs")
-        self.assertEqual(settings["energy_range"], [2.0, 300.0])
+        self.assertEqual(settings["fit_energy_range"], [2.0, 300.0])
 
 
 class RunTests(unittest.TestCase):
@@ -91,7 +94,7 @@ class RunTests(unittest.TestCase):
         cls.sample, cls.empty = sample, empty
         with mock.patch("nrti_analysis.pipeline.candidate_templates", _fake_templates):
             cls.result = NRTIAnalysis(
-                sample=sample, empty=empty, x_bins=X_BINS, search=True
+                sample=sample, empty=empty, x_bins=X_BINS, fit=True
             ).run()
 
     def _section_of(self, material):
@@ -107,30 +110,30 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(self.result.sections), 3)
         self.assertEqual(sum(s["open_beam"] for s in self.result.sections), 1)
 
-    def test_the_search_finds_each_material(self):
+    def test_the_fit_finds_each_material(self):
         for material, name in ((MATERIAL_A, "Aa"), (MATERIAL_B, "Bb")):
             record = self.result.sections[self._section_of(material)]
-            self.assertIsInstance(record["search"], SearchResult)
-            self.assertEqual(record["search"].elements, [name])
+            self.assertIsInstance(record["fit"], SearchResult)
+            self.assertEqual(record["fit"].elements, [name])
 
-    def test_the_open_beam_is_not_searched(self):
+    def test_the_open_beam_is_not_fitted(self):
         for record in self.result.sections:
             if record["open_beam"]:
-                self.assertNotIn("search", record)
+                self.assertNotIn("fit", record)
 
     def test_without_a_model_there_is_no_cnn_answer(self):
-        self.assertTrue(all("element" not in s for s in self.result.sections))
-        self.assertIsNone(self.result.classes)
+        self.assertTrue(all("cnn" not in s for s in self.result.sections))
+        self.assertIsNone(self.result.cnn_classes)
 
     def test_the_energy_axis_is_left_alone(self):
         self.assertEqual(self.result.energy_scale, 1.0)
         self.assertIsNone(self.result.flight_path)
 
-    def test_the_summary_names_the_sections_and_the_search(self):
+    def test_the_summary_names_the_sections_and_the_fit(self):
         text = self.result.summary()
         self.assertIn("open beam, not classified", text)
-        self.assertIn("ENDF search: Aa", text)
-        self.assertIn("ENDF search: Bb", text)
+        self.assertIn("fit: Aa", text)
+        self.assertIn("fit: Bb", text)
 
     def test_the_section_map_is_an_image(self):
         self.assertEqual(self.result.section_map.shape, self.sample.shape[:2])
@@ -148,9 +151,9 @@ class RunTests(unittest.TestCase):
         np.testing.assert_allclose(arrays["x_bins"], X_BINS)
         self.assertEqual(len(arrays["spectra_samples"]), 3)
         self.assertEqual(len(saved["sections"]), 3)
-        searched = [s for s in saved["sections"] if "search" in s]
+        searched = [s for s in saved["sections"] if "fit" in s]
         self.assertEqual(len(searched), 2)
-        self.assertIn("elements", searched[0]["search"])
+        self.assertIn("elements", searched[0]["fit"])
 
     def test_the_figure_is_returned_or_saved(self):
         figure = self.result.plot()
@@ -190,6 +193,68 @@ class RunTests(unittest.TestCase):
         self.assertAlmostEqual(result.energy_scale, 1.0, delta=0.002)
         self.assertIn("scale_estimate", result.to_dict())
 
+    def test_the_steps_one_at_a_time_give_what_run_gives(self):
+        analysis = NRTIAnalysis(sample=self.sample, empty=self.empty, x_bins=X_BINS)
+        with mock.patch("nrti_analysis.pipeline.candidate_templates", _fake_templates):
+            segmented = analysis.segment()
+            fitted = analysis.classify_fit(segmented)
+        self.assertTrue(all("fit" not in s for s in segmented.sections))
+        self.assertIs(fitted.segmentation, segmented.segmentation)
+        self.assertEqual(
+            [s["fit"].elements for s in fitted.sections if "fit" in s],
+            [s["fit"].elements for s in self.result.sections if "fit" in s],
+        )
+
+    def test_a_step_is_rerun_with_other_settings_without_segmenting_again(self):
+        analysis = NRTIAnalysis(sample=self.sample, empty=self.empty, x_bins=X_BINS)
+        strict = analysis.with_settings(fit_sigma=1e6)
+        with (
+            mock.patch("nrti_analysis.pipeline.candidate_templates", _fake_templates),
+            mock.patch("nrti_analysis.pipeline.segment") as segment,
+        ):
+            searched = strict.classify_fit(self.result)
+        segment.assert_not_called()
+        for record in searched.sections:
+            if "fit" in record:
+                self.assertEqual(record["fit"].elements, [])
+        # the result it was given is left as it was
+        self.assertTrue(
+            any(s.get("fit").elements for s in self.result.sections if "fit" in s)
+        )
+
+    def test_the_templates_are_built_once_and_shared_by_copies(self):
+        analysis = NRTIAnalysis(
+            sample=self.sample,
+            empty=self.empty,
+            x_bins=X_BINS,
+            calibrate=True,
+            fit=True,
+            used_flight_path=23.0,
+            flight_path_range=(22.8, 23.2),
+            pixel_map=False,
+        )
+        built = mock.Mock(side_effect=_fake_templates)
+        with mock.patch("nrti_analysis.pipeline.candidate_templates", built):
+            analysis.run()
+            analysis.with_settings(fit_sigma=3.0).classify_fit(analysis.segment())
+        built.assert_called_once()
+
+    def test_the_fit_does_not_use_the_cnn(self):
+        # the network is never loaded (the file does not exist), and its
+        # classes are not added to the fit's candidates
+        analysis = NRTIAnalysis(
+            sample=self.sample, empty=self.empty, x_bins=X_BINS, cnn_model="none.pt"
+        )
+        built = mock.Mock(side_effect=_fake_templates)
+        with mock.patch("nrti_analysis.pipeline.candidate_templates", built):
+            fitted = analysis.classify_fit(self.result)
+        self.assertEqual(built.call_args.args[1], ALL_CANDIDATES)
+        self.assertTrue(any("fit" in s for s in fitted.sections))
+
+    def test_the_cnn_needs_a_model(self):
+        with self.assertRaises(ValueError):
+            NRTIAnalysis(sample=self.sample, empty=self.empty).classify_cnn(self.result)
+
     def test_runs_as_arrays_need_their_energy_bins(self):
         with self.assertRaises(ValueError):
             NRTIAnalysis(sample=self.sample, empty=self.empty, pixel_map=False).run()
@@ -215,15 +280,43 @@ class ModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = save_model(model, Path(folder) / "cnn.pt", ["Aa", "Bb"])
             result = NRTIAnalysis(
-                sample=sample, empty=empty, x_bins=X_BINS, model=path, pixel_map=False
+                sample=sample,
+                empty=empty,
+                x_bins=X_BINS,
+                cnn_model=path,
+                pixel_map=False,
             ).run()
-        self.assertEqual(result.classes, ["Aa", "Bb"])
+        self.assertEqual(result.cnn_classes, ["Aa", "Bb"])
         for record in result.sections:
             if record["open_beam"]:
-                self.assertNotIn("element", record)
+                self.assertNotIn("cnn", record)
             else:
-                self.assertIn(record["element"], ("Aa", "Bb"))
-                self.assertIn(record["element"], result.summary())
+                self.assertIn(record["cnn"]["element"], ("Aa", "Bb"))
+                self.assertIn(record["cnn"]["element"], result.summary())
+
+    def test_the_two_methods_keep_each_others_answers(self):
+        from nrti_analysis.analysis.cnn import build_model, save_model
+
+        sample, empty, _, _ = _scene(np.random.default_rng(1), counts=200.0)
+        model = build_model(2, N_BINS, pool=8)
+        with tempfile.TemporaryDirectory() as folder:
+            path = save_model(model, Path(folder) / "cnn.pt", ["Aa", "Bb"])
+            analysis = NRTIAnalysis(
+                sample=sample,
+                empty=empty,
+                x_bins=X_BINS,
+                cnn_model=path,
+                pixel_map=False,
+            )
+            with mock.patch(
+                "nrti_analysis.pipeline.candidate_templates", _fake_templates
+            ):
+                searched = analysis.classify_fit(analysis.segment())
+            both = analysis.classify_cnn(searched)
+        for record in both.sections:
+            if not record["open_beam"]:
+                self.assertIn("cnn", record)
+                self.assertIn("fit", record)
 
 
 if __name__ == "__main__":

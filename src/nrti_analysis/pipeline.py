@@ -2,17 +2,24 @@
 
 :class:`NRTIAnalysis` takes every setting at once, and :meth:`NRTIAnalysis.run`
 segments the image into sections, optionally puts the energy axis right,
-and identifies each section with the CNN and/or the ENDF element search. It
-does what the command-line tools do (``python -m
-nrti_analysis.analysis.segmentation`` then ``nrti-classify``) without
-writing files in between::
+and identifies the elements of each section. There are two ways of
+identifying them, which do the same job independently and can be used on
+their own or together:
+
+- the **CNN** (``cnn_model=``): a network trained by ``scripts/train_cnn.py``;
+- the **fit** (``fit=True``): a greedy fit of the ENDF cross-section
+  templates of every candidate element, adding the element that improves
+  the fit most until none improves it significantly.
+
+It does what the command-line tools do (``nrti-segment`` then
+``nrti-classify``) without writing files in between::
 
     from nrti_analysis import NRTIAnalysis
 
     result = NRTIAnalysis(
         sample="sample.nxs",
         empty="empty.nxs",
-        search=True,          # the ENDF element search
+        fit=True,             # identify the elements by the fit
         calibrate=True,       # find the true flight path first
     ).run()
 
@@ -20,21 +27,34 @@ writing files in between::
     result.plot()             # the regions, the section map and the spectra
     result.save("regions.npz")
 
+The steps can also be run one at a time, e.g. to segment once and then try
+each method with different settings. Each step returns a new result and
+leaves the one it was given as it was::
+
+    analysis = NRTIAnalysis(sample="sample.nxs", empty="empty.nxs", cnn_model="cnn.pt")
+    sections = analysis.segment()
+    sections = analysis.calibrate_energy(sections)   # optional
+    by_cnn = analysis.classify_cnn(sections)
+    by_fit = analysis.classify_fit(sections)
+
+A step uses the settings of the ``NRTIAnalysis`` it is called on, so it can
+be re-run with other settings on a copy:
+``analysis.with_settings(fit_sigma=3.0).classify_fit(sections)``.
+
 The sample and empty runs can be files, Mantid workspaces, or the names of
 workspaces in Mantid (e.g. in Workbench). A run that is already divided by
 its empty run is given as ``normalised=`` instead.
 
-Only the segmentation is always run. The CNN runs when a ``model`` is
-given (it needs PyTorch, in the ``ml`` pixi environment), and the search
-when ``search=True``. Calibration and the search need the dictionary that
-the ENDF templates are built from, and the local ENDF database.
+The CNN needs PyTorch (the ``ml`` pixi environment). Calibration and the fit
+need the dictionary that the ENDF templates are built from, and the local
+ENDF database.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -134,35 +154,35 @@ class NRTIAnalysis:
         flight_path_range: The plausible true flight paths (m) searched
             by ``calibrate``.
         dictionary: The dictionary the ENDF templates are built from
-            (for ``calibrate`` and ``search``).
+            (for ``calibrate`` and ``fit``).
         candidates: The elements whose templates are used. By default
-            every element with a resonance between 1 and 500 eV, plus the
-            CNN's classes.
+            every element with a resonance between 1 and 500 eV (and, for
+            ``calibrate``, the CNN's classes).
 
-    **CNN** (runs when ``model`` is given)
+    **CNN** (runs in :meth:`run` when ``cnn_model`` is given)
 
     Attributes:
-        model: The trained network (``.pt``) from ``scripts/train_cnn.py``.
-        threshold: The probability above which a multi-label network calls
+        cnn_model: The trained network (``.pt``) from ``scripts/train_cnn.py``.
+        cnn_threshold: The probability above which a multi-label network calls
             an element present: one value, one per class, or the ``.npy``
             file of per-class thresholds saved with the network.
-        top: How many of the most likely elements to report.
-        layers: Whether to classify the layer on top of a section that is
+        cnn_top: How many of the most likely elements to report.
+        cnn_layers: Whether to classify the layer on top of a section that is
             another section with something on top.
-        layer_sigma: The depth of dip, in sigma, such a layer must have.
+        cnn_layer_sigma: The depth of dip, in sigma, such a layer must have.
 
-    **ENDF element search** (runs when ``search`` is True)
+    **Fit** (runs in :meth:`run` when ``fit`` is True)
 
     Attributes:
-        search: Whether to search each section for its elements by a
+        fit: Whether to find the elements of each section by a
             greedy fit of the ENDF templates.
-        search_sigma: The significance, in sigma, an element must add.
-        max_elements: The most elements the search adds to a section.
-        energy_range: The energies fitted, in eV.
-        min_transmission: Bins darker than this are left out of the fit.
-        mismatch_chi2: The reduced chi-squared above which a fit counts as
+        fit_sigma: The significance, in sigma, an element must add.
+        fit_max_elements: The most elements the fit adds to a section.
+        fit_energy_range: The energies fitted, in eV.
+        fit_min_transmission: Bins darker than this are left out of the fit.
+        fit_mismatch_chi2: The reduced chi-squared above which a fit counts as
             poor, for the tentative flag.
-        tentative_fraction: The share of the first element's improvement
+        fit_tentative_fraction: The share of the first element's improvement
             below which an element added to a poor fit is tentative.
 
     **Other**
@@ -216,20 +236,20 @@ class NRTIAnalysis:
     candidates: Sequence[str] | None = None
 
     # CNN
-    model: str | Path | None = None
-    threshold: float | Sequence[float] | str | Path = 0.5
-    top: int = 3
-    layers: bool = True
-    layer_sigma: float = 5.0
+    cnn_model: str | Path | None = None
+    cnn_threshold: float | Sequence[float] | str | Path = 0.5
+    cnn_top: int = 3
+    cnn_layers: bool = True
+    cnn_layer_sigma: float = 5.0
 
-    # ENDF element search
-    search: bool = False
-    search_sigma: float = DEFAULT_SIGMA
-    max_elements: int = DEFAULT_MAX_ELEMENTS
-    energy_range: tuple[float, float] = DEFAULT_ENERGY_RANGE
-    min_transmission: float = DEFAULT_MIN_TRANSMISSION
-    mismatch_chi2: float = DEFAULT_MISMATCH_CHI2
-    tentative_fraction: float = DEFAULT_TENTATIVE_FRACTION
+    # fit
+    fit: bool = False
+    fit_sigma: float = DEFAULT_SIGMA
+    fit_max_elements: int = DEFAULT_MAX_ELEMENTS
+    fit_energy_range: tuple[float, float] = DEFAULT_ENERGY_RANGE
+    fit_min_transmission: float = DEFAULT_MIN_TRANSMISSION
+    fit_mismatch_chi2: float = DEFAULT_MISMATCH_CHI2
+    fit_tentative_fraction: float = DEFAULT_TENTATIVE_FRACTION
 
     verbose: bool = False
 
@@ -243,10 +263,26 @@ class NRTIAnalysis:
             raise ValueError("Give calibrate or flight_path, not both.")
         if self.flight_path is not None and self.flight_path <= 0:
             raise ValueError("flight_path must be positive.")
-        if self.top < 1 or self.max_elements < 1:
-            raise ValueError("top and max_elements must be at least 1.")
+        if self.cnn_top < 1 or self.fit_max_elements < 1:
+            raise ValueError("cnn_top and fit_max_elements must be at least 1.")
         # checks the segmentation settings now rather than part-way through run()
         self.segmentation_config()
+        # the loaded network and the built templates, shared by the steps
+        self._cache: dict = {}
+
+    def with_settings(self, **changes) -> NRTIAnalysis:
+        """A copy with some settings changed, to re-run a step with them.
+
+        The copy shares the loaded network and the built ENDF templates, so
+        it does not load or build them again (``dataclasses.replace`` would).
+
+        Raises:
+            TypeError: If a setting does not exist.
+            ValueError: If the new settings are not valid.
+        """
+        copy = replace(self, **changes)
+        copy._cache = self._cache
+        return copy
 
     def segmentation_config(self) -> SegmentationConfig:
         """The segmentation settings, as the ``SegmentationConfig`` they make."""
@@ -275,6 +311,10 @@ class NRTIAnalysis:
     def run(self) -> AnalysisResult:
         """Segment the run and identify its sections.
 
+        Runs :meth:`segment`, then :meth:`calibrate_energy` (with
+        ``calibrate``), :meth:`classify_cnn` (with a ``cnn_model``) and
+        :meth:`classify_fit` (with ``fit``).
+
         Returns:
             The result: the segmentation, and a record per section.
 
@@ -282,9 +322,26 @@ class NRTIAnalysis:
             ValueError, KeyError, OSError: If an input cannot be read or does
                 not fit the others (e.g. runs as arrays without ``x_bins``).
         """
-        say = print if self.verbose else (lambda *args, **kwargs: None)
+        result = self.segment()
+        if self.calibrate:
+            result = self.calibrate_energy(result)
+        if self.cnn_model is not None:
+            result = self.classify_cnn(result)
+        if self.fit:
+            result = self.classify_fit(result)
+        return result
 
-        say("segmenting")
+    def segment(self) -> AnalysisResult:
+        """Segment the run into sections, without identifying them.
+
+        The energy scale is set from ``flight_path`` when it is given, and is
+        1 otherwise.
+
+        Returns:
+            The segmentation, with a record per section that says only its
+            pixels, whether it is open beam, and what it is a mix of.
+        """
+        self._say("segmenting")
         exposure = None
         if self.normalised is not None:
             source = _workspace(self.normalised)
@@ -312,7 +369,9 @@ class NRTIAnalysis:
                     if sample_frames and empty_frames
                     else 1.0
                 )
-            say(f"exposure of the sample run relative to the empty run: {exposure:.4f}")
+            self._say(
+                f"exposure of the sample run relative to the empty run: {exposure:.4f}"
+            )
             segmentation = segment(
                 sample, empty, self.shape or shape, self.segmentation_config(), exposure
             )
@@ -320,93 +379,165 @@ class NRTIAnalysis:
             x_bins = np.asarray(self.x_bins, dtype=float)
         if x_bins is None:
             raise ValueError("The runs have no energy bins; give x_bins.")
-        arrays = segmentation_arrays(segmentation, x_bins)
-        say(f"{segmentation.n_regions} sections")
+        x_bins = np.asarray(x_bins, dtype=float)
+        self._say(f"{segmentation.n_regions} sections")
 
-        model = classes = None
-        if self.model is not None:
-            from nrti_analysis.analysis.cnn import load_model
-
-            model, classes = load_model(self.model)
-
-        templates = None
-        if self.calibrate or self.search:
-            if self.candidates is not None:
-                candidates = list(self.candidates)
-            else:
-                # every element with resonances in range, not just the
-                # network's classes (see energy_calibration)
-                candidates = list(dict.fromkeys(ALL_CANDIDATES + list(classes or [])))
-            say(f"building the ENDF templates of {len(candidates)} elements")
-            templates, _ = candidate_templates(self.dictionary, candidates)
-
-        scale, estimate = 1.0, None
+        scale = 1.0
         if self.flight_path is not None:
             scale = (self.used_flight_path / self.flight_path) ** 2
-        elif self.calibrate:
-            say("finding the energy scale")
-            estimate = segmentation_scale(
-                arrays,
-                templates,
-                flight_path_range=self.flight_path_range,
-                used_flight_path=self.used_flight_path,
-            )
-            scale = estimate.scale
-
-        if model is not None:
-            say("classifying with the CNN")
-            sections = classify_sections(
-                arrays,
-                model,
-                classes,
-                top=self.top,
-                threshold=self._threshold(),
-                layers=self.layers,
-                layer_sigma=self.layer_sigma,
-                energy_scale=scale,
-            )
-        else:
-            sections = section_records(arrays)
-
-        if self.search:
-            say("searching the sections for their elements")
-            found = search_sections(
-                arrays,
-                templates,
-                energy_scale=scale,
-                energy_range=tuple(self.energy_range),
-                min_transmission=self.min_transmission,
-                sigma=self.search_sigma,
-                max_elements=self.max_elements,
-                mismatch_chi2=self.mismatch_chi2,
-                tentative_fraction=self.tentative_fraction,
-            )
-            for record in found:
-                section = sections[record["region"]]
-                if "search" in record:
-                    section["search"] = record["search"]
-                elif "error" in record:
-                    section["search_error"] = record["error"]
-
         return AnalysisResult(
             segmentation=segmentation,
-            x_bins=np.asarray(x_bins, dtype=float),
-            sections=sections,
+            x_bins=x_bins,
+            sections=section_records(segmentation_arrays(segmentation, x_bins)),
             exposure=exposure,
             energy_scale=scale,
-            flight_path=(
-                None if scale == 1.0 else float(self.used_flight_path / np.sqrt(scale))
-            ),
-            scale_estimate=estimate,
-            classes=classes,
+            flight_path=self.flight_path,
             settings=self.settings(),
         )
 
+    def calibrate_energy(self, result: AnalysisResult) -> AnalysisResult:
+        """Find the run's true flight path from where its dips fall.
+
+        The CNN's and the fit's answers depend on the energy axis, so the
+        returned result has none: run :meth:`classify_cnn` or
+        :meth:`classify_fit` on it afterwards.
+
+        Args:
+            result: The result of :meth:`segment` (or of any later step).
+
+        Returns:
+            A copy of ``result`` with the energy scale, the flight path and
+            the scale estimate set.
+        """
+        templates = self._templates(with_cnn_classes=True)
+        self._say("finding the energy scale")
+        estimate = segmentation_scale(
+            result.arrays(),
+            templates,
+            flight_path_range=self.flight_path_range,
+            used_flight_path=self.used_flight_path,
+        )
+        return replace(
+            result,
+            sections=section_records(result.arrays()),
+            energy_scale=estimate.scale,
+            flight_path=float(self.used_flight_path / np.sqrt(estimate.scale)),
+            scale_estimate=estimate,
+            cnn_classes=None,
+            settings=self.settings(),
+        )
+
+    def classify_cnn(self, result: AnalysisResult) -> AnalysisResult:
+        """Identify the elements of each section with the CNN in ``cnn_model``.
+
+        Args:
+            result: The result of :meth:`segment` (or of any later step).
+
+        Returns:
+            A copy of ``result`` whose records have the CNN's answers. Any
+            answers of the fit in ``result`` are kept.
+
+        Raises:
+            ValueError: If no ``cnn_model`` is set.
+        """
+        model, classes = self._model()
+        self._say("classifying with the CNN")
+        sections = classify_sections(
+            result.arrays(),
+            model,
+            classes,
+            top=self.cnn_top,
+            threshold=self._threshold(),
+            layers=self.cnn_layers,
+            layer_sigma=self.cnn_layer_sigma,
+            energy_scale=result.energy_scale,
+        )
+        for new, old in zip(sections, result.sections, strict=True):
+            for key in ("fit", "fit_error"):
+                if key in old:
+                    new[key] = old[key]
+        return replace(
+            result, sections=sections, cnn_classes=classes, settings=self.settings()
+        )
+
+    def classify_fit(self, result: AnalysisResult) -> AnalysisResult:
+        """Identify the elements of each section by a greedy fit of the ENDF templates.
+
+        Starting from a smooth baseline, the fit adds the candidate element
+        that improves it most, until no element improves it significantly
+        (see :mod:`nrti_analysis.analysis.element_search`).
+
+        Args:
+            result: The result of :meth:`segment` (or of any later step).
+
+        Returns:
+            A copy of ``result`` whose records have the fit's answer
+            (``"fit"``, or ``"fit_error"`` if it failed). Any answers of the
+            CNN in ``result`` are kept.
+        """
+        templates = self._templates(with_cnn_classes=False)
+        self._say("fitting the sections")
+        found = search_sections(
+            result.arrays(),
+            templates,
+            energy_scale=result.energy_scale,
+            energy_range=tuple(self.fit_energy_range),
+            min_transmission=self.fit_min_transmission,
+            sigma=self.fit_sigma,
+            max_elements=self.fit_max_elements,
+            mismatch_chi2=self.fit_mismatch_chi2,
+            tentative_fraction=self.fit_tentative_fraction,
+        )
+        sections = []
+        for old, new in zip(result.sections, found, strict=True):
+            record = {k: v for k, v in old.items() if k not in ("fit", "fit_error")}
+            for key in ("fit", "fit_error"):
+                if key in new:
+                    record[key] = new[key]
+            sections.append(record)
+        return replace(result, sections=sections, settings=self.settings())
+
+    def _say(self, *args) -> None:
+        if self.verbose:
+            print(*args)
+
+    def _model(self):
+        """The network in ``cnn_model`` and its classes, loaded once."""
+        if self.cnn_model is None:
+            raise ValueError("No CNN is set; give cnn_model=.")
+        key = ("cnn_model", str(self.cnn_model))
+        if key not in self._cache:
+            from nrti_analysis.analysis.cnn import load_model
+
+            self._cache[key] = load_model(self.cnn_model)
+        return self._cache[key]
+
+    def _templates(self, *, with_cnn_classes: bool) -> dict:
+        """The ENDF templates of the candidate elements, built once.
+
+        The calibration adds the CNN's classes to the candidates, so that a
+        class without a resonance in range is not lined up with another
+        element's dips; the fit uses the candidates alone, so that it does
+        not depend on the CNN.
+        """
+        if self.candidates is not None:
+            candidates = list(self.candidates)
+        else:
+            candidates = list(ALL_CANDIDATES)
+            if with_cnn_classes and self.cnn_model is not None:
+                classes = self._model()[1]
+                candidates = list(dict.fromkeys(candidates + list(classes)))
+        key = ("templates", str(self.dictionary), tuple(candidates))
+        if key not in self._cache:
+            self._say(f"building the ENDF templates of {len(candidates)} elements")
+            self._cache[key], _ = candidate_templates(self.dictionary, candidates)
+        return self._cache[key]
+
     def _threshold(self):
         """The threshold, read from its file when it is one."""
-        if isinstance(self.threshold, (str, Path)):
-            return np.load(self.threshold)
-        return self.threshold
+        if isinstance(self.cnn_threshold, (str, Path)):
+            return np.load(self.cnn_threshold)
+        return self.cnn_threshold
 
 
 @dataclass
@@ -420,16 +551,18 @@ class AnalysisResult:
             (before any energy scale is applied).
         sections: One record per section (region), with ``region``,
             ``pixels``, ``open_beam``, ``mix_of`` when it looks like a mix
-            of others, and from the CNN ``element``, ``probabilities``,
-            ``spread`` and ``layer``, and from the search ``search`` (a
-            :class:`~nrti_analysis.analysis.element_search.SearchResult`).
+            of others, and the answers of the two methods: ``cnn`` (a dict
+            of ``element``, ``probabilities``, ``spread`` and ``layer``) and
+            ``fit`` (a
+            :class:`~nrti_analysis.analysis.element_search.SearchResult`),
+            or ``fit_error`` if the fit failed.
         exposure: The sample run's exposure relative to the empty run's,
             or None for a normalised run.
         energy_scale: The recorded energy over the true one (1 when
             neither ``calibrate`` nor ``flight_path`` was given).
         flight_path: The true flight path that gives it, in metres.
         scale_estimate: The calibration's details, when it was run.
-        classes: The CNN's classes, when it was run.
+        cnn_classes: The CNN's classes, when it was run.
         settings: The settings of the analysis.
     """
 
@@ -440,21 +573,26 @@ class AnalysisResult:
     energy_scale: float = 1.0
     flight_path: float | None = None
     scale_estimate: ScaleEstimate | None = None
-    classes: list[str] | None = None
+    cnn_classes: list[str] | None = None
     settings: dict = field(default_factory=dict)
 
     def __repr__(self) -> str:
         def name(record):
             if record["open_beam"]:
                 return "open beam"
-            if "element" in record:
-                return record["element"]
-            if isinstance(record.get("search"), SearchResult):
-                return "+".join(record["search"].elements) or "none"
-            return "?"
+            found = []
+            if "element" in record.get("cnn", {}):
+                found.append(f"cnn {record['cnn']['element']}")
+            if isinstance(record.get("fit"), SearchResult):
+                found.append(f"fit {'+'.join(record['fit'].elements) or 'none'}")
+            return ", ".join(found) or "?"
 
         found = [name(s) for s in self.sections]
         return f"<AnalysisResult: {len(self.sections)} sections {found}>"
+
+    def arrays(self) -> dict[str, np.ndarray]:
+        """The segmentation as the arrays saved by :meth:`save`."""
+        return segmentation_arrays(self.segmentation, self.x_bins)
 
     @property
     def section_map(self) -> np.ndarray:
@@ -495,8 +633,8 @@ class AnalysisResult:
         sections = []
         for record in self.sections:
             record = dict(record)
-            if isinstance(record.get("search"), SearchResult):
-                record["search"] = record["search"].to_dict()
+            if isinstance(record.get("fit"), SearchResult):
+                record["fit"] = record["fit"].to_dict()
             sections.append(record)
         result = {
             "settings": self.settings,

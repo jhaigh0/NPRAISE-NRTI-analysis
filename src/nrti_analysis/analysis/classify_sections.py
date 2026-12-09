@@ -1,7 +1,12 @@
-"""Identify the element of each section found by the segmentation.
+"""Identify the elements of each section found by the segmentation.
 
-The sections come from :mod:`nrti_analysis.analysis.segmentation`, and each one
-that has resonance dips is passed to a CNN trained by ``scripts/train_cnn.py``.
+The sections come from :mod:`nrti_analysis.analysis.segmentation`. There are
+two ways of identifying them, which can be used on their own or together:
+
+- the **CNN** (``--cnn-model``): a network trained by ``scripts/train_cnn.py``;
+- the **fit** (``--fit``): a greedy fit of the ENDF cross-section templates
+  of every candidate element (:mod:`nrti_analysis.analysis.element_search`).
+
 Sections flagged ``open_beam`` (no dips: open beam, or an even absorber
 such as a holder) have nothing to identify and are skipped.
 
@@ -19,19 +24,16 @@ spectrum. When a section is another section with something on top (a Gd
 foil on Ta), dividing the two transmissions cancels what they share and
 leaves the layer, which is classified on its own (:func:`find_layers`).
 
-With ``--search``, each section is also searched for its elements by a
-greedy fit of the ENDF templates of every candidate element
-(:mod:`nrti_analysis.analysis.element_search`). Unlike the CNN, the search is
-not limited to the elements the network was trained on, so the two
-together give a second opinion: the search for what is there, the CNN to
-confirm the elements it knows.
+Unlike the CNN, the fit is not limited to the elements the network was
+trained on, so the two together give a second opinion: the fit for what is
+there, the CNN to confirm the elements it knows.
 
 Example::
 
     pixi run python -m nrti_analysis.analysis.segmentation \\
         --sample sample.nxs --empty empty.nxs --output regions.npz
     pixi run -e ml nrti-classify \\
-        --segmentation regions.npz --model cnn.pt
+        --segmentation regions.npz --cnn-model cnn.pt --fit
 """
 
 from __future__ import annotations
@@ -316,8 +318,10 @@ def classify_sections(
     Returns:
         One record per section: its region number, pixels, whether it is
         open beam, its weights as a mix of other sections (if it is one),
-        and for the others the predicted element and the ``top`` most
-        likely elements with their probabilities.
+        and for the others the CNN's answer under ``"cnn"``: the predicted
+        ``element``, the ``top`` most likely elements with their
+        ``probabilities`` and ``spread``, and the ``layer`` on top of
+        another section, when it is one.
     """
     data = load_sections(path)
     spectra = np.asarray(data["spectra_samples"], dtype=float)
@@ -349,12 +353,10 @@ def classify_sections(
         spreads = member_probabilities(model, rows).std(axis=0)
         for region, name, p, s in zip(wanted, predictions, probabilities, spreads):
             order = np.argsort(p)[::-1][:top]
-            records[region]["element"] = name
-            records[region]["probabilities"] = {
-                classes[i]: round(float(p[i]), 3) for i in order
-            }
-            records[region]["spread"] = {
-                classes[i]: round(float(s[i]), 3) for i in order
+            records[region]["cnn"] = {
+                "element": name,
+                "probabilities": {classes[i]: round(float(p[i]), 3) for i in order},
+                "spread": {classes[i]: round(float(s[i]), 3) for i in order},
             }
 
     if layers and errors is not None:
@@ -373,10 +375,9 @@ def classify_sections(
                 # material leaves a residue shaped like the base's
                 # resonances. A layer that looks like its base is most
                 # likely that, not a new material.
-                same = set(name.split("+")) <= set(
-                    records[base].get("element", "").split("+")
-                )
-                records[t]["layer"] = {
+                base_element = records[base].get("cnn", {}).get("element", "")
+                same = set(name.split("+")) <= set(base_element.split("+"))
+                records[t].setdefault("cnn", {})["layer"] = {
                     "over": base,
                     "k": round(float(found[t]["k"]), 3),
                     "explained": round(float(found[t]["explained"]), 3),
@@ -399,11 +400,11 @@ def _format(record: dict) -> str:
 
 
 def describe_record(record: dict) -> list[str]:
-    """A section's record as lines of text: its element, layer and search.
+    """A section's record as lines of text: what the CNN and the fit found.
 
     The record is one of those :func:`classify_sections` or
-    :func:`section_records` gives; ``record["search"]`` may be a
-    ``SearchResult`` or its ``to_dict()``.
+    :func:`section_records` gives, with the fit's answer as ``"fit"`` (a
+    ``SearchResult`` or its ``to_dict()``) or ``"fit_error"``.
     """
     head = f"  section {record['region']} ({record['pixels']} px)"
     if record["open_beam"]:
@@ -415,14 +416,14 @@ def describe_record(record: dict) -> list[str]:
             + " + ".join(f"{w:.2f} x section {j}" for j, w in record["mix_of"].items())
             + "]"
         )
-    if "element" in record:
-        lines = [f"{head}: {record['element']} ({_format(record)}){mix}"]
-    else:
-        lines = [f"{head}{mix}"]
-    if "layer" in record:
-        layer = record["layer"]
+    lines = [f"{head}{mix}"]
+    cnn = record.get("cnn", {})
+    if "element" in cnn:
+        lines.append(f"    CNN: {cnn['element']} ({_format(cnn)})")
+    if "layer" in cnn:
+        layer = cnn["layer"]
         lines.append(
-            f"    on top of section {layer['over']} "
+            f"    CNN, layer on top of section {layer['over']} "
             f"(k {layer['k']:.2f}, explains {layer['explained']:.0%}, "
             f"dip {layer['dip_sigma']:.0f} sigma): "
             f"{layer['element']} ({_format(layer)})"
@@ -432,7 +433,7 @@ def describe_record(record: dict) -> list[str]:
                 else ""
             )
         )
-    found = record.get("search")
+    found = record.get("fit")
     if found is not None:
         if isinstance(found, dict):
             elements = [f"{e}" for e in found["elements"]] + [
@@ -443,18 +444,17 @@ def describe_record(record: dict) -> list[str]:
         else:
             summary = found.summary()
             start, end = found.reduced_chi2_start, found.reduced_chi2_end
-        lines.append(
-            f"    ENDF search: {summary} (reduced chi2 {start:.1f} -> {end:.1f})"
-        )
-    if "search_error" in record:
-        lines.append(f"    ENDF search failed: {record['search_error']}")
+        lines.append(f"    fit: {summary} (reduced chi2 {start:.1f} -> {end:.1f})")
+    if "fit_error" in record:
+        lines.append(f"    fit failed: {record['fit_error']}")
     return lines
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Classify the sections of one or more segmentations."""
     parser = argparse.ArgumentParser(
-        description="Identify the element of each section of a segmentation with a CNN.",
+        description="Identify the elements of each section of a segmentation with "
+        "the CNN and/or the fit of the ENDF templates.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
@@ -465,10 +465,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="The segmentation .npz files.",
     )
     parser.add_argument(
+        "--cnn-model",
         "--model",
-        required=True,
+        dest="cnn_model",
         type=Path,
-        help="The network from scripts/train_cnn.py.",
+        default=None,
+        help="Classify with this network from scripts/train_cnn.py.",
+    )
+    parser.add_argument(
+        "--fit",
+        action="store_true",
+        help="Find the elements by a greedy fit of the ENDF templates of every "
+        "candidate element (element_search), which is not limited to the "
+        "network's classes.",
     )
     parser.add_argument(
         "--output", type=Path, default=None, help="A JSON file of the results."
@@ -515,31 +524,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--dictionary",
         type=Path,
         default=Path("dictionary_all_elements.npz"),
-        help="The dictionary the candidates for --calibrate and --search come from.",
-    )
-    parser.add_argument(
-        "--search",
-        action="store_true",
-        help="Also search each section for its elements by a greedy fit of the ENDF "
-        "templates of every candidate element (element_search), which is not limited "
-        "to the network's classes.",
+        help="The dictionary the candidates for --calibrate and --fit come from.",
     )
     args = parser.parse_args(argv)
+    if args.cnn_model is None and not args.fit:
+        parser.error("give --cnn-model, --fit, or both")
     if args.flight_path is not None and len(args.flight_path) not in (
         1,
         len(args.segmentation),
     ):
         parser.error("give one --flight-path, or one per segmentation file")
 
-    try:
-        model, classes = load_model(args.model)
-    except (OSError, KeyError, RuntimeError) as exc:
-        print(f"Error: could not load the model: {exc}", file=sys.stderr)
-        return 2
-    print(f"the classes: {', '.join(classes)}")
+    model, classes = None, []
+    if args.cnn_model is not None:
+        try:
+            model, classes = load_model(args.cnn_model)
+        except (OSError, KeyError, RuntimeError) as exc:
+            print(f"Error: could not load the model: {exc}", file=sys.stderr)
+            return 2
+        print(f"the CNN's classes: {', '.join(classes)}")
 
     templates = None
-    if args.calibrate or args.search:
+    if args.calibrate or args.fit:
         # every element with resonances in range, not just the network's
         # classes: an element the network does not know would otherwise
         # be lined up with one it does, at an absurd scale
@@ -572,30 +578,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "flight_path": round(args.used_flight_path / np.sqrt(scale), 4),
             }
         try:
-            records = classify_sections(
-                path,
-                model,
-                classes,
-                threshold=args.threshold,
-                layers=not args.no_layers,
-                layer_sigma=args.layer_sigma,
-                energy_scale=scale,
-            )
+            if model is not None:
+                records = classify_sections(
+                    path,
+                    model,
+                    classes,
+                    threshold=args.threshold,
+                    layers=not args.no_layers,
+                    layer_sigma=args.layer_sigma,
+                    energy_scale=scale,
+                )
+            else:
+                records = section_records(path)
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: could not classify {path}: {exc}", file=sys.stderr)
             return 1
-        searches = {}
-        if args.search:
+        if args.fit:
             try:
-                for found in search_sections(path, templates, energy_scale=scale):
-                    if "search" in found:
-                        searches[found["region"]] = found["search"]
+                fits = search_sections(path, templates, energy_scale=scale)
             except (OSError, KeyError, ValueError) as exc:
-                print(f"Error: could not search {path}: {exc}", file=sys.stderr)
+                print(f"Error: could not fit {path}: {exc}", file=sys.stderr)
                 return 1
-            for record in records:
-                if record["region"] in searches:
-                    record["search"] = searches[record["region"]]
+            for record, found in zip(records, fits, strict=True):
+                for key in ("fit", "fit_error"):
+                    if key in found:
+                        record[key] = found[key]
         print(f"\n{path.name}")
         if scale != 1.0:
             print(
@@ -604,8 +611,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         for record in records:
             print("\n".join(describe_record(record)))
-            if "search" in record:
-                record["search"] = record["search"].to_dict()
+            if "fit" in record:
+                record["fit"] = record["fit"].to_dict()
         results[str(path)] = records
 
     if args.output is not None:

@@ -404,9 +404,9 @@ class ClassifySectionsTests(unittest.TestCase):
             )
             records = classify_sections(path, model, classes)
         self.assertEqual([r["region"] for r in records], [0, 1, 2])
-        self.assertIn(records[0]["element"], classes)
-        self.assertIn(records[1]["element"], classes)
-        self.assertNotIn("element", records[2])
+        self.assertIn(records[0]["cnn"]["element"], classes)
+        self.assertIn(records[1]["cnn"]["element"], classes)
+        self.assertNotIn("cnn", records[2])
         self.assertTrue(records[2]["open_beam"])
         self.assertEqual(records[1]["mix_of"], {0: 0.8, 2: 0.2})
 

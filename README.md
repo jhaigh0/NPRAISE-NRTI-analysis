@@ -27,6 +27,16 @@ element search. Each step is described in detail further down.
 
 ### From a script (or Mantid Workbench)
 
+There are two ways of identifying the elements of a section, which do the
+same job independently and can be used on their own or together:
+
+- **the CNN** (`cnn_model=`): a network trained by `scripts/train_cnn.py`.
+  It only knows the elements it was trained on.
+- **the fit** (`fit=True`): a greedy fit of the ENDF cross-section
+  templates of every element with a resonance between 1 and 500 eV. It
+  adds the element that improves the fit most, until none improves it
+  significantly.
+
 `NRTIAnalysis` takes every setting as a keyword and runs the steps in
 memory:
 
@@ -36,9 +46,9 @@ from nrti_analysis import NRTIAnalysis
 result = NRTIAnalysis(
     sample="sample.nxs",     # a file, a workspace, or a workspace's name
     empty="empty.nxs",
-    search=True,             # the ENDF element search
     calibrate=True,          # find the true flight path first
-    model="cnn.pt",          # optional: the CNN (needs the `ml` environment)
+    fit=True,                # identify the elements by the fit
+    cnn_model="cnn.pt",      # and/or by the CNN (needs the `ml` environment)
     pool=3,                  # any segmentation setting, e.g. merge_sigma=5.0
 ).run()
 
@@ -50,23 +60,51 @@ result.save_json("result.json")
 
 - A run already divided by its empty run is given as `normalised=` instead
   of `sample=` and `empty=`.
-- Only the segmentation always runs. The CNN runs when `model` is given and
-  the search when `search=True`. Calibration and the search need
+- Only the segmentation always runs. Calibration and the fit need
   `dictionary_all_elements.npz` (the `dictionary=` setting) and the local
   ENDF database.
-- `result.sections` holds a record per section (`element`,
-  `probabilities`, `layer`, `search`, ...), `result.section_map` labels
+- The settings of each method start with its name: `cnn_threshold`,
+  `cnn_top`, ... and `fit_sigma`, `fit_max_elements`, ...
+- `result.sections` holds a record per section, with the CNN's answer
+  under `"cnn"` and the fit's under `"fit"`. `result.section_map` labels
   each pixel with its section, `result.spectrum(i)` gives a section's
   transmission and uncertainty on `result.energies` (eV), and
   `result.segmentation` holds everything the segmentation found.
 - `help(NRTIAnalysis)` lists every setting.
 
+The steps can also be run one at a time. Each one returns a new result and
+leaves the one it was given as it was, so you can segment once and then try
+each method with different settings:
+
+```python
+analysis = NRTIAnalysis(sample="sample.nxs", empty="empty.nxs", cnn_model="cnn.pt")
+
+sections = analysis.segment()                     # segment once
+sections = analysis.calibrate_energy(sections)    # optional
+by_cnn = analysis.classify_cnn(sections)
+by_fit = analysis.classify_fit(sections)
+
+# the fit again with another setting, without segmenting again
+strict = analysis.with_settings(fit_sigma=10.0).classify_fit(sections)
+```
+
+A step uses the settings of the `NRTIAnalysis` it is called on;
+`with_settings` makes a copy that reuses the loaded network and ENDF
+templates, so only the step itself is re-run. To have both answers in one
+result, run one method on the other's result
+(`analysis.classify_fit(by_cnn)`): each keeps the other's answers.
+`calibrate_energy` changes the energy axis, so it clears both: run it
+first.
+
 ### From the command line
 
 ```bash
 pixi run nrti-segment --sample sample.nxs --empty empty.nxs --output regions.npz --plot regions.png
-pixi run -e ml nrti-classify --segmentation regions.npz --model cnn.pt --calibrate --search
+pixi run -e ml nrti-classify --segmentation regions.npz --calibrate --cnn-model cnn.pt --fit
 ```
+
+`nrti-classify` runs the CNN with `--cnn-model`, the fit with `--fit`, or
+both.
 
 ## Accessing data on IDAaaS
 
@@ -1671,12 +1709,12 @@ weight (a guess, not checked).
 
 #### Classifying the sections of a segmentation
 
-`nrti-classify` passes each section found by the segmentation to a
-trained network, and skips the sections flagged `open_beam`:
+`nrti-classify --cnn-model` passes each section found by the segmentation
+to a trained network, and skips the sections flagged `open_beam`:
 
 ```bash
 pixi run -e ml nrti-classify \
-    --segmentation regions.npz --model cnn.pt --output classes.json
+    --segmentation regions.npz --cnn-model cnn.pt --output classes.json
 ```
 
 On the example runs, with Gd and Ta in the training set, the Au and In
@@ -1799,8 +1837,8 @@ can be found from the run's own dips:
 
 ```bash
 pixi run python -m nrti_analysis.analysis.energy_calibration --segmentation regions.npz
-pixi run -e ml nrti-classify --calibrate --segmentation regions.npz --model cnn.pt
-pixi run -e ml nrti-classify --flight-path 23.17 --segmentation regions.npz --model cnn.pt
+pixi run -e ml nrti-classify --calibrate --segmentation regions.npz --cnn-model cnn.pt
+pixi run -e ml nrti-classify --flight-path 23.17 --segmentation regions.npz --cnn-model cnn.pt
 ```
 
 Each section's spectrum is slid along the energy axis. At every trial
@@ -1896,13 +1934,14 @@ find an element that no network was trained on.
 
 ```bash
 pixi run python -m nrti_analysis.analysis.element_search --segmentation regions.npz --output search.json
-pixi run -e ml nrti-classify --calibrate --search --segmentation regions.npz --model cnn.pt
+pixi run nrti-classify --calibrate --fit --segmentation regions.npz
 ```
 
 The command line finds each run's energy scale first (as `--calibrate`
-does; `--flight-path` or `--no-calibrate` to override). With `--search`,
-`nrti-classify` prints the search under the CNN's answer for each
-section, as a second opinion.
+does; `--flight-path` or `--no-calibrate` to override). In
+`nrti-classify` and `NRTIAnalysis` this is "the fit" (`--fit`,
+`fit=True`); with `--cnn-model` as well, both answers are printed for
+each section, as a second opinion.
 
 **The model.** Each section is fitted in log transmission, where the
 absorption of the elements of a sample adds:

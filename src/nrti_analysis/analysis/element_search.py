@@ -355,7 +355,8 @@ def search_sections(
 
     Returns:
         One record per section: its region number, pixels, whether it is
-        open beam, and (unless skipped) the search result as a dict.
+        open beam, and (unless skipped) the fit (``"fit"``, a
+        :class:`SearchResult`), or ``"fit_error"`` if it failed.
     """
     from nrti_analysis.analysis.segmentation import load_sections
 
@@ -381,11 +382,11 @@ def search_sections(
         }
         if not (skip_open_beam and open_beam[region]):
             try:
-                record["search"] = search_elements(
+                record["fit"] = search_elements(
                     spectrum, error, centres, templates, **options
                 )
             except ValueError as exc:
-                record["error"] = str(exc)
+                record["fit_error"] = str(exc)
         records.append(record)
     return records
 
@@ -487,15 +488,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         for record in records:
             head = f"  section {record['region']} ({record['pixels']} px)"
-            if "search" in record:
-                found = record["search"]
+            if "fit" in record:
+                found = record["fit"]
                 print(
                     f"{head}: {found.summary()}   [reduced chi2 "
                     f"{found.reduced_chi2_start:.1f} -> {found.reduced_chi2_end:.1f}]"
                 )
-                record["search"] = found.to_dict()
-            elif "error" in record:
-                print(f"{head}: {record['error']}")
+                record["fit"] = found.to_dict()
+            elif "fit_error" in record:
+                print(f"{head}: {record['fit_error']}")
             else:
                 print(f"{head}: open beam")
         results[str(path)] = {

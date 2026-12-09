@@ -189,19 +189,19 @@ class SearchSectionsTests(unittest.TestCase):
     def test_each_section_is_searched_and_the_open_beam_skipped(self):
         with tempfile.TemporaryDirectory() as folder:
             records = search_sections(self._save(folder), _templates())
-        self.assertNotIn("search", records[0])
-        self.assertEqual(records[1]["search"].elements, ["Aa"])
-        self.assertEqual(sorted(records[2]["search"].elements), ["Bb", "Dd"])
-        self.assertIsInstance(records[1]["search"], SearchResult)
+        self.assertNotIn("fit", records[0])
+        self.assertEqual(records[1]["fit"].elements, ["Aa"])
+        self.assertEqual(sorted(records[2]["fit"].elements), ["Bb", "Dd"])
+        self.assertIsInstance(records[1]["fit"], SearchResult)
 
     def test_a_shifted_energy_axis_is_moved_back(self):
         with tempfile.TemporaryDirectory() as folder:
             path = self._save(folder, scale=1.03)
             shifted = search_sections(path, _templates())
             moved = search_sections(path, _templates(), energy_scale=1.03)
-        self.assertEqual(moved[1]["search"].elements, ["Aa"])
+        self.assertEqual(moved[1]["fit"].elements, ["Aa"])
         self.assertLess(
-            moved[1]["search"].reduced_chi2_end, shifted[1]["search"].reduced_chi2_end
+            moved[1]["fit"].reduced_chi2_end, shifted[1]["fit"].reduced_chi2_end
         )
 
 
