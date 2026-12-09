@@ -1,0 +1,230 @@
+"""Tests for running the whole analysis from a script with NRTIAnalysis."""
+
+import json
+import tempfile
+import unittest
+from dataclasses import fields
+from pathlib import Path
+from unittest import mock
+
+import matplotlib
+
+matplotlib.use("Agg")
+
+import numpy as np
+
+from nrti_analysis import AnalysisResult, NRTIAnalysis
+from nrti_analysis.analysis.element_search import SearchResult
+from nrti_analysis.analysis.segmentation import (
+    SegmentationConfig,
+    load_sections,
+)
+from tests.test_segmentation import MATERIAL_A, MATERIAL_B, N_BINS, _scene
+
+# energy edges in meV, so that the bins run from 1 to 500 eV like the real grid
+X_BINS = np.geomspace(1000.0, 500000.0, N_BINS + 1)
+
+# made-up ENDF templates on the scene's bins: A's and B's dips at a few depths
+TEMPLATES = {
+    f"{name}@{k:g}": transmission**k
+    for name, transmission in (("Aa", MATERIAL_A / 0.95), ("Bb", MATERIAL_B / 0.93))
+    for k in (0.3, 1.0, 3.0)
+}
+
+
+def _fake_templates(dictionary, candidates):
+    return dict(TEMPLATES), None
+
+
+class SettingsTests(unittest.TestCase):
+    """The settings of NRTIAnalysis."""
+
+    def test_every_segmentation_setting_is_a_setting_with_the_same_default(self):
+        mine = {f.name: f.default for f in fields(NRTIAnalysis)}
+        for f in fields(SegmentationConfig):
+            self.assertIn(f.name, mine, f"NRTIAnalysis has no {f.name!r}")
+            self.assertEqual(mine[f.name], f.default, f"the default of {f.name!r}")
+
+    def test_the_segmentation_settings_are_passed_on(self):
+        analysis = NRTIAnalysis(sample="s.nxs", empty="e.nxs", pool=5, merge_sigma=3.0)
+        config = analysis.segmentation_config()
+        self.assertEqual(config.pool, 5)
+        self.assertEqual(config.merge_sigma, 3.0)
+
+    def test_the_inputs_must_be_a_pair_of_runs_or_a_normalised_map(self):
+        with self.assertRaises(ValueError):
+            NRTIAnalysis(sample="s.nxs")
+        with self.assertRaises(ValueError):
+            NRTIAnalysis(sample="s.nxs", empty="e.nxs", normalised="n.nxs")
+        with self.assertRaises(ValueError):
+            NRTIAnalysis()
+        NRTIAnalysis(normalised="n.nxs")
+
+    def test_bad_settings_raise_at_once(self):
+        with self.assertRaises(ValueError):
+            NRTIAnalysis(sample="s.nxs", empty="e.nxs", pool=0)
+        with self.assertRaises(ValueError):
+            NRTIAnalysis(
+                sample="s.nxs", empty="e.nxs", calibrate=True, flight_path=23.0
+            )
+
+    def test_the_settings_are_keywords(self):
+        with self.assertRaises(TypeError):
+            NRTIAnalysis("s.nxs", "e.nxs")
+
+    def test_the_settings_are_plain_values(self):
+        analysis = NRTIAnalysis(
+            sample=np.zeros((4, 4, 3)), empty=Path("e.nxs"), energy_range=(2.0, 300.0)
+        )
+        settings = json.loads(json.dumps(analysis.settings()))
+        self.assertEqual(settings["sample"], "<array (4, 4, 3)>")
+        self.assertEqual(settings["empty"], "e.nxs")
+        self.assertEqual(settings["energy_range"], [2.0, 300.0])
+
+
+class RunTests(unittest.TestCase):
+    """A run on the synthetic scene of test_segmentation: open beam, A and B."""
+
+    @classmethod
+    def setUpClass(cls):
+        sample, empty, _, _ = _scene(np.random.default_rng(0), counts=200.0)
+        cls.sample, cls.empty = sample, empty
+        with mock.patch("nrti_analysis.pipeline.candidate_templates", _fake_templates):
+            cls.result = NRTIAnalysis(
+                sample=sample, empty=empty, x_bins=X_BINS, search=True
+            ).run()
+
+    def _section_of(self, material):
+        """The section whose spectrum is closest to a material's."""
+        distances = [
+            np.nanmean((s.transmission - material) ** 2)
+            for s in self.result.segmentation.spectra
+        ]
+        return int(np.argmin(distances))
+
+    def test_the_result_has_a_record_per_section(self):
+        self.assertIsInstance(self.result, AnalysisResult)
+        self.assertEqual(len(self.result.sections), 3)
+        self.assertEqual(sum(s["open_beam"] for s in self.result.sections), 1)
+
+    def test_the_search_finds_each_material(self):
+        for material, name in ((MATERIAL_A, "Aa"), (MATERIAL_B, "Bb")):
+            record = self.result.sections[self._section_of(material)]
+            self.assertIsInstance(record["search"], SearchResult)
+            self.assertEqual(record["search"].elements, [name])
+
+    def test_the_open_beam_is_not_searched(self):
+        for record in self.result.sections:
+            if record["open_beam"]:
+                self.assertNotIn("search", record)
+
+    def test_without_a_model_there_is_no_cnn_answer(self):
+        self.assertTrue(all("element" not in s for s in self.result.sections))
+        self.assertIsNone(self.result.classes)
+
+    def test_the_energy_axis_is_left_alone(self):
+        self.assertEqual(self.result.energy_scale, 1.0)
+        self.assertIsNone(self.result.flight_path)
+
+    def test_the_summary_names_the_sections_and_the_search(self):
+        text = self.result.summary()
+        self.assertIn("open beam, not classified", text)
+        self.assertIn("ENDF search: Aa", text)
+        self.assertIn("ENDF search: Bb", text)
+
+    def test_the_section_map_is_an_image(self):
+        self.assertEqual(self.result.section_map.shape, self.sample.shape[:2])
+        self.assertEqual(self.result.energies.shape, (N_BINS,))
+        transmission, uncertainty = self.result.spectrum(0)
+        self.assertEqual(transmission.shape, uncertainty.shape)
+
+    def test_the_result_is_saved_for_the_command_line_tools(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "regions.npz"
+            self.result.save(path)
+            arrays = load_sections(path)
+            self.result.save_json(Path(folder) / "result.json")
+            saved = json.loads((Path(folder) / "result.json").read_text())
+        np.testing.assert_allclose(arrays["x_bins"], X_BINS)
+        self.assertEqual(len(arrays["spectra_samples"]), 3)
+        self.assertEqual(len(saved["sections"]), 3)
+        searched = [s for s in saved["sections"] if "search" in s]
+        self.assertEqual(len(searched), 2)
+        self.assertIn("elements", searched[0]["search"])
+
+    def test_the_figure_is_returned_or_saved(self):
+        figure = self.result.plot()
+        self.assertGreater(len(figure.axes), 2)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "regions.png"
+            self.assertIsNone(self.result.plot(path))
+            self.assertTrue(path.exists())
+
+    def test_the_repr_is_short(self):
+        self.assertLess(len(repr(self.result)), 200)
+
+    def test_a_known_flight_path_sets_the_energy_scale(self):
+        result = NRTIAnalysis(
+            sample=self.sample,
+            empty=self.empty,
+            x_bins=X_BINS,
+            flight_path=23.0,
+            used_flight_path=23.43,
+            pixel_map=False,
+        ).run()
+        self.assertAlmostEqual(result.energy_scale, (23.43 / 23.0) ** 2)
+        self.assertAlmostEqual(result.flight_path, 23.0)
+
+    def test_the_calibration_finds_no_shift_in_an_unshifted_run(self):
+        with mock.patch("nrti_analysis.pipeline.candidate_templates", _fake_templates):
+            result = NRTIAnalysis(
+                sample=self.sample,
+                empty=self.empty,
+                x_bins=X_BINS,
+                calibrate=True,
+                used_flight_path=23.0,
+                flight_path_range=(22.8, 23.2),
+                pixel_map=False,
+            ).run()
+        self.assertIsNotNone(result.scale_estimate)
+        self.assertAlmostEqual(result.energy_scale, 1.0, delta=0.002)
+        self.assertIn("scale_estimate", result.to_dict())
+
+    def test_runs_as_arrays_need_their_energy_bins(self):
+        with self.assertRaises(ValueError):
+            NRTIAnalysis(sample=self.sample, empty=self.empty, pixel_map=False).run()
+
+
+try:
+    import torch  # noqa: F401
+
+    HAS_TORCH = True
+except ImportError:  # pragma: no cover - depends on the environment
+    HAS_TORCH = False
+
+
+@unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
+class ModelTests(unittest.TestCase):
+    """The CNN is run on the sections when a model is given."""
+
+    def test_each_section_with_dips_gets_an_element(self):
+        from nrti_analysis.analysis.cnn import build_model, save_model
+
+        sample, empty, _, _ = _scene(np.random.default_rng(1), counts=200.0)
+        model = build_model(2, N_BINS, pool=8)
+        with tempfile.TemporaryDirectory() as folder:
+            path = save_model(model, Path(folder) / "cnn.pt", ["Aa", "Bb"])
+            result = NRTIAnalysis(
+                sample=sample, empty=empty, x_bins=X_BINS, model=path, pixel_map=False
+            ).run()
+        self.assertEqual(result.classes, ["Aa", "Bb"])
+        for record in result.sections:
+            if record["open_beam"]:
+                self.assertNotIn("element", record)
+            else:
+                self.assertIn(record["element"], ("Aa", "Bb"))
+                self.assertIn(record["element"], result.summary())
+
+
+if __name__ == "__main__":
+    unittest.main()

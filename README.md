@@ -11,11 +11,62 @@ The installable package is `nrti_analysis` (conda/pip name `nrti-analysis`), und
 | `src/nrti_analysis/endf_data/` | Reading and reconstructing ENDF cross-sections |
 | `scripts/` | Research and training tools that are not part of the package (`train_cnn.py`, `generate_training_data.py`, ...) |
 
-The pixi environments install the package in editable mode, so
-`pixi run python -m nrti_analysis.analysis.segmentation ...` and the
-`nrti-classify` command work from any directory, and `scripts/` can be run
-directly (`pixi run python scripts/train_cnn.py ...`). The tests run with
+The pixi environments install the package in editable mode, so the
+`nrti-segment` and `nrti-classify` commands and
+`pixi run python -m nrti_analysis.analysis.<module> ...` work from any
+directory, and `scripts/` can be run directly
+(`pixi run python scripts/train_cnn.py ...`). The tests run with
 `pixi run python -m unittest discover -s tests`.
+
+## Running the analysis
+
+The analysis of an imaging run has three steps: segment the image into
+sections with distinct spectra, optionally find the run's true flight path,
+and identify the elements of each section with the CNN and/or the ENDF
+element search. Each step is described in detail further down.
+
+### From a script (or Mantid Workbench)
+
+`NRTIAnalysis` takes every setting as a keyword and runs the steps in
+memory:
+
+```python
+from nrti_analysis import NRTIAnalysis
+
+result = NRTIAnalysis(
+    sample="sample.nxs",     # a file, a workspace, or a workspace's name
+    empty="empty.nxs",
+    search=True,             # the ENDF element search
+    calibrate=True,          # find the true flight path first
+    model="cnn.pt",          # optional: the CNN (needs the `ml` environment)
+    pool=3,                  # any segmentation setting, e.g. merge_sigma=5.0
+).run()
+
+print(result.summary())      # the sections and what was found in each
+figure = result.plot()       # the regions, section map, spectra and share maps
+result.save("regions.npz")   # readable by nrti-classify and the other tools
+result.save_json("result.json")
+```
+
+- A run already divided by its empty run is given as `normalised=` instead
+  of `sample=` and `empty=`.
+- Only the segmentation always runs. The CNN runs when `model` is given and
+  the search when `search=True`. Calibration and the search need
+  `dictionary_all_elements.npz` (the `dictionary=` setting) and the local
+  ENDF database.
+- `result.sections` holds a record per section (`element`,
+  `probabilities`, `layer`, `search`, ...), `result.section_map` labels
+  each pixel with its section, `result.spectrum(i)` gives a section's
+  transmission and uncertainty on `result.energies` (eV), and
+  `result.segmentation` holds everything the segmentation found.
+- `help(NRTIAnalysis)` lists every setting.
+
+### From the command line
+
+```bash
+pixi run nrti-segment --sample sample.nxs --empty empty.nxs --output regions.npz --plot regions.png
+pixi run -e ml nrti-classify --segmentation regions.npz --model cnn.pt --calibrate --search
+```
 
 ## Accessing data on IDAaaS
 

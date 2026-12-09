@@ -336,7 +336,7 @@ def search_elements(
 
 
 def search_sections(
-    path: str | Path,
+    path: str | Path | Mapping[str, np.ndarray],
     templates: Mapping[str, np.ndarray],
     *,
     energy_scale: float = 1.0,
@@ -346,7 +346,8 @@ def search_sections(
     """Search each section of a saved segmentation.
 
     Args:
-        path: The ``.npz`` file written by ``save_segmentation``.
+        path: The ``.npz`` file written by ``save_segmentation``, or the
+            arrays of ``segmentation_arrays``.
         templates: The candidate transmissions, on the segmentation's bins.
         energy_scale: The recorded energy divided by the true one.
         skip_open_beam: Whether to leave out sections flagged open beam.
@@ -356,12 +357,17 @@ def search_sections(
         One record per section: its region number, pixels, whether it is
         open beam, and (unless skipped) the search result as a dict.
     """
-    with np.load(path) as data:
-        spectra = np.asarray(data["spectra_samples"], dtype=float)
-        errors = np.asarray(data["spectra_uncertainties"], dtype=float)
-        open_beam = np.asarray(data["open_beam"], dtype=bool)
-        pixels = np.asarray(data["region_pixels"], dtype=int)
-        edges = np.asarray(data["x_bins"], dtype=float)
+    from nrti_analysis.analysis.segmentation import load_sections
+
+    data = load_sections(path)
+    for required in ("spectra_uncertainties", "x_bins"):
+        if required not in data:
+            raise KeyError(f"The segmentation has no {required!r}.")
+    spectra = np.asarray(data["spectra_samples"], dtype=float)
+    errors = np.asarray(data["spectra_uncertainties"], dtype=float)
+    open_beam = np.asarray(data["open_beam"], dtype=bool)
+    pixels = np.asarray(data["region_pixels"], dtype=int)
+    edges = np.asarray(data["x_bins"], dtype=float)
     centres = segmentation_centres(edges)
     if energy_scale != 1.0:
         spectra = rescale(spectra, centres, energy_scale)

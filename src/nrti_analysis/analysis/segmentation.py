@@ -91,7 +91,7 @@ import argparse
 import math
 import sys
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1682,20 +1682,21 @@ def segment_normalised(
     return segment(sample, empty, shape, config, exposure=1.0)
 
 
-def save_segmentation(
-    path: str | Path, result: Segmentation, x_bins: np.ndarray
-) -> None:
-    """Save the regions and their spectra.
+def segmentation_arrays(result: Segmentation, x_bins: np.ndarray) -> dict:
+    """The regions and their spectra as named arrays.
 
-    The file holds ``spectra_samples`` (one transmission per region) and
-    ``x_bins``, which is what ``fit_abundances --input`` reads, along with
-    the uncertainties, the label image and the diagnostics. It also holds
-    ``sections`` (the region naming each section), ``section_of_region``
-    (the section each region belongs to) and ``mixture_of_region`` (for
-    each region, its weights as a mix of the others, all zero if it is not
-    one). When the pixels were mapped it holds ``fractions`` and
-    ``fraction_uncertainties`` (rows, cols, sections), ``pixel_chi2`` and
-    the full-resolution ``section_labels``.
+    These are the arrays :func:`save_segmentation` writes: ``spectra_samples``
+    (one transmission per region) and ``x_bins``, which is what
+    ``fit_abundances --input`` reads, along with the uncertainties, the label
+    image and the diagnostics. They also hold ``sections`` (the region naming
+    each section), ``section_of_region`` (the section each region belongs to)
+    and ``mixture_of_region`` (for each region, its weights as a mix of the
+    others, all zero if it is not one). When the pixels were mapped they hold
+    ``fractions`` and ``fraction_uncertainties`` (rows, cols, sections),
+    ``pixel_chi2`` and the full-resolution ``section_labels``.
+
+    The classification and the element search read these, from a file or
+    straight from this dict (:func:`load_sections`).
     """
     n = result.n_regions
     section_of_region = np.full(n, -1, dtype=int)
@@ -1704,21 +1705,19 @@ def save_segmentation(
     mixture_of_region = np.zeros((n, n))
     for region, parts, weights, _ in result.mixtures:
         mixture_of_region[region, list(parts)] = weights
-    extra = {
+    arrays = {
         "sections": np.array(result.sections, dtype=int),
         "section_of_region": section_of_region,
         "mixture_of_region": mixture_of_region,
     }
     if result.fractions is not None:
-        extra.update(
+        arrays.update(
             fractions=result.fractions,
             fraction_uncertainties=result.fraction_uncertainties,
             pixel_chi2=result.pixel_chi2,
             section_labels=result.section_labels,
         )
-    np.savez(
-        path,
-        **extra,
+    arrays.update(
         spectra_samples=np.array([s.transmission for s in result.spectra]).reshape(
             n, -1
         ),
@@ -1736,6 +1735,50 @@ def save_segmentation(
         eigenvalues=result.eigenvalues,
         noise_edge=result.noise_edge,
     )
+    return arrays
+
+
+def save_segmentation(
+    path: str | Path, result: Segmentation, x_bins: np.ndarray
+) -> None:
+    """Save the regions and their spectra (:func:`segmentation_arrays`) to a ``.npz``."""
+    np.savez(path, **segmentation_arrays(result, x_bins))
+
+
+# The arrays the classification and the element search read.
+SECTION_ARRAYS = (
+    "spectra_samples",
+    "spectra_uncertainties",
+    "open_beam",
+    "region_pixels",
+    "mixture_of_region",
+    "x_bins",
+)
+
+
+def load_sections(source: str | Path | Mapping[str, np.ndarray]) -> dict:
+    """The sections' spectra, from a saved segmentation or from its arrays.
+
+    Args:
+        source: The ``.npz`` file written by :func:`save_segmentation`, or the
+            dict :func:`segmentation_arrays` gives.
+
+    Returns:
+        The arrays of :data:`SECTION_ARRAYS` that the source has.
+
+    Raises:
+        KeyError: If it has no ``spectra_samples``, ``open_beam`` or
+            ``region_pixels``.
+    """
+    if isinstance(source, (str, Path)):
+        with np.load(source) as data:
+            arrays = {k: np.asarray(data[k]) for k in SECTION_ARRAYS if k in data}
+    else:
+        arrays = {k: np.asarray(source[k]) for k in SECTION_ARRAYS if k in source}
+    for required in ("spectra_samples", "open_beam", "region_pixels"):
+        if required not in arrays:
+            raise KeyError(f"The segmentation has no {required!r}.")
+    return arrays
 
 
 def workspace_counts(ws) -> tuple[np.ndarray, tuple[int, int], np.ndarray]:
@@ -1759,11 +1802,11 @@ def _by_detector(ws, values: np.ndarray) -> tuple[np.ndarray, tuple[int, int]]:
     return np.nan_to_num(image), (rows, cols)
 
 
-def load_normalised(path: str | Path, l2: float = 0.63):
-    """A normalised (sample / empty) nGEM map, converted to energy.
+def normalised_workspace(ws, l2: float = 0.63):
+    """A normalised (sample / empty) nGEM map held in a workspace, in energy.
 
-    The map is converted from time of flight with the same conversion as
-    the dictionary and the selections
+    A map in time of flight is converted with the same conversion as the
+    dictionary and the selections
     (:func:`nrti_analysis.loading.load_and_normalise.convert_TOF_to_energy`). A map
     that is already in energy is used as it is.
 
@@ -1771,16 +1814,24 @@ def load_normalised(path: str | Path, l2: float = 0.63):
         The transmission and its uncertainty, one row per pixel in
         detector order, the detector shape, and the energy bin edges.
     """
-    from mantid.simpleapi import Load
-
-    from nrti_analysis.loading.load_and_normalise import convert_TOF_to_energy
-
-    ws = Load(Filename=str(path), OutputWorkspace="normalised_map")
     if ws.getAxis(0).getUnit().unitID() == "TOF":
+        from nrti_analysis.loading.load_and_normalise import convert_TOF_to_energy
+
         ws = convert_TOF_to_energy(ws, l2=l2, output_name="normalised_map_energy")
     transmission, shape = _by_detector(ws, ws.extractY())
     uncertainty, _ = _by_detector(ws, ws.extractE())
     return transmission, uncertainty, shape, np.array(ws.x(0))
+
+
+def load_normalised(path: str | Path, l2: float = 0.63):
+    """A normalised (sample / empty) nGEM map from a file, in energy.
+
+    See :func:`normalised_workspace`.
+    """
+    from mantid.simpleapi import Load
+
+    ws = Load(Filename=str(path), OutputWorkspace="normalised_map")
+    return normalised_workspace(ws, l2)
 
 
 def workspace_frames(ws) -> float | None:
@@ -1813,13 +1864,13 @@ def _load_counts(path: Path, key: str | None):
     return counts, shape, x_bins, workspace_frames(ws)
 
 
-def plot_segmentation(
-    path: str | Path, result: Segmentation, x_bins: np.ndarray
-) -> None:
-    """Draw the regions, the section map, the spectra and the share maps."""
-    import matplotlib
+def segmentation_figure(result: Segmentation, x_bins: np.ndarray):
+    """Draw the regions, the section map, the spectra and the share maps.
 
-    matplotlib.use("Agg")
+    Returns:
+        The matplotlib figure. It is not shown or saved; in a script call
+        ``plt.show()``, or use :func:`plot_segmentation` to write a file.
+    """
     import matplotlib.pyplot as plt
 
     def draw_labels(axes, labels):
@@ -1886,8 +1937,53 @@ def plot_segmentation(
         )
         figure.colorbar(image, ax=axes, fraction=0.046)
     figure.tight_layout()
+    return figure
+
+
+def plot_segmentation(
+    path: str | Path, result: Segmentation, x_bins: np.ndarray
+) -> None:
+    """Write the figure of :func:`segmentation_figure` to a file."""
+    import matplotlib.pyplot as plt
+
+    figure = segmentation_figure(result, x_bins)
     figure.savefig(path, dpi=100)
     plt.close(figure)
+
+
+def describe_segmentation(result: Segmentation) -> list[str]:
+    """What the segmentation found, as lines of text."""
+    lines = []
+    lines.append(
+        f"{result.n_directions} signal directions (eigenvalues "
+        f"{np.round(result.eigenvalues[: result.n_directions + 1], 2).tolist()}, "
+        f"noise edge {result.noise_edge:.2f})"
+    )
+    for value, spectrum in enumerate(result.spectra):
+        tag = ", open beam" if result.open_beam[value] else ""
+        lines.append(f"region {value}: {spectrum.n_pixels} pixels{tag}")
+    for kept, absorbed, chi2 in result.merges:
+        lines.append(f"merged cluster {absorbed} into {kept} (chi2/dof {chi2:.2f})")
+    for region, parts, chi2 in result.boundaries:
+        lines.append(
+            f"cluster {region} is a boundary, a mix of clusters {list(parts)} (chi2/dof {chi2:.2f})"
+        )
+    lines.append(f"{int(np.sum(result.labels == BOUNDARY))} boundary pixels left out")
+    for region, parts, weights, chi2 in result.mixtures:
+        mix = " + ".join(f"{w:.2f} x region {p}" for p, w in zip(parts, weights))
+        lines.append(
+            f"region {region} looks like {mix} (chi2/dof {chi2:.2f}); kept as a section"
+        )
+    lines.append(f"sections, as groups of regions: {result.section_groups}")
+    if result.section_labels is not None:
+        counts = {
+            value: int(np.sum(result.section_labels == value))
+            for value in range(result.n_regions)
+        }
+        mixed = int(np.sum(result.section_labels == BOUNDARY))
+        lines.append(f"section map, pixels per section: {counts}, mixed: {mixed}")
+        lines.append(f"median pixel chi2/dof: {np.nanmedian(result.pixel_chi2):.2f}")
+    return lines
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -2008,36 +2104,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"exposure of the sample run relative to the empty run: {exposure:.4f}")
         result = segment(sample, empty, shape, config, exposure)
     save_segmentation(args.output, result, x_bins)
-    print(
-        f"{result.n_directions} signal directions (eigenvalues "
-        f"{np.round(result.eigenvalues[: result.n_directions + 1], 2).tolist()}, "
-        f"noise edge {result.noise_edge:.2f})"
-    )
-    for value, spectrum in enumerate(result.spectra):
-        tag = ", open beam" if result.open_beam[value] else ""
-        print(f"region {value}: {spectrum.n_pixels} pixels{tag}")
-    for kept, absorbed, chi2 in result.merges:
-        print(f"merged cluster {absorbed} into {kept} (chi2/dof {chi2:.2f})")
-    for region, parts, chi2 in result.boundaries:
-        print(
-            f"cluster {region} is a boundary, a mix of clusters {list(parts)} (chi2/dof {chi2:.2f})"
-        )
-    print(f"{int(np.sum(result.labels == BOUNDARY))} boundary pixels left out")
-    for region, parts, weights, chi2 in result.mixtures:
-        mix = " + ".join(f"{w:.2f} x region {p}" for p, w in zip(parts, weights))
-        print(
-            f"region {region} looks like {mix} (chi2/dof {chi2:.2f}); kept as a section"
-        )
-    print(f"sections, as groups of regions: {result.section_groups}")
-    if result.section_labels is not None:
-        counts = {
-            value: int(np.sum(result.section_labels == value))
-            for value in range(result.n_regions)
-        }
-        mixed = int(np.sum(result.section_labels == BOUNDARY))
-        print(f"section map, pixels per section: {counts}, mixed: {mixed}")
-        print(f"median pixel chi2/dof: {np.nanmedian(result.pixel_chi2):.2f}")
+    print("\n".join(describe_segmentation(result)))
     if args.plot is not None:
+        import matplotlib
+
+        matplotlib.use("Agg")  # the command line never shows the figure
         plot_segmentation(args.plot, result, x_bins)
     return 0
 

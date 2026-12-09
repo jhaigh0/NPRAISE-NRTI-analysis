@@ -404,6 +404,48 @@ def candidate_templates(
     return element_templates(generator, list(candidates)), generator
 
 
+def segmentation_scale(
+    source,
+    templates: Mapping[str, np.ndarray],
+    *,
+    flight_path_range: tuple[float, float] = DEFAULT_FLIGHT_PATH_RANGE,
+    used_flight_path: float = DEFAULT_USED_FLIGHT_PATH,
+) -> ScaleEstimate:
+    """The energy scale of a segmentation's run, from its sections' dips.
+
+    Args:
+        source: The ``.npz`` file written by ``save_segmentation``, or the
+            arrays of ``segmentation_arrays``.
+        templates: The candidate transmissions on the true axis
+            (:func:`candidate_templates`).
+        flight_path_range: The plausible true flight paths, in metres.
+        used_flight_path: The flight path the run was converted with.
+
+    Returns:
+        The estimate. The open-beam sections are left out.
+
+    Raises:
+        KeyError: If the segmentation has no uncertainties or bin edges.
+        ValueError: If no section is left to fit.
+    """
+    from nrti_analysis.analysis.segmentation import load_sections
+
+    data = load_sections(source)
+    for required in ("spectra_uncertainties", "x_bins"):
+        if required not in data:
+            raise KeyError(f"The segmentation has no {required!r}.")
+    edges = np.asarray(data["x_bins"], dtype=float)
+    return estimate_scale(
+        np.asarray(data["spectra_samples"], dtype=float),
+        np.asarray(data["spectra_uncertainties"], dtype=float),
+        np.sqrt(edges[1:] * edges[:-1]),
+        templates,
+        scales=scales_for(tuple(flight_path_range), used_flight_path),
+        used_flight_path=used_flight_path,
+        skip=np.asarray(data["open_beam"], dtype=bool),
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Estimate the energy scale of one or more segmentations."""
     parser = argparse.ArgumentParser(

@@ -39,7 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -48,13 +48,12 @@ from nrti_analysis.analysis.cnn import load_model, member_probabilities, predict
 from nrti_analysis.analysis.element_search import search_sections
 from nrti_analysis.analysis.energy_calibration import (
     ALL_CANDIDATES,
-    DEFAULT_FLIGHT_PATH_RANGE,
     DEFAULT_USED_FLIGHT_PATH,
     candidate_templates,
-    estimate_scale,
     rescale,
-    scales_for,
+    segmentation_scale,
 )
+from nrti_analysis.analysis.segmentation import load_sections
 
 
 def _combine(values: np.ndarray, variances: np.ndarray, binning: int):
@@ -250,8 +249,38 @@ def find_layers(
     return found
 
 
+def section_records(source: str | Path | Mapping[str, np.ndarray]) -> list[dict]:
+    """One record per section of a segmentation, before anything is identified.
+
+    Args:
+        source: The ``.npz`` file written by ``save_segmentation``, or the
+            arrays of ``segmentation_arrays``.
+
+    Returns:
+        For each section its region number, pixels, whether it is open
+        beam, and its weights as a mix of other sections (if it is one).
+    """
+    data = load_sections(source)
+    mixture = data.get("mixture_of_region")
+    records = []
+    for region, pixels in enumerate(data["region_pixels"]):
+        record = {
+            "region": region,
+            "pixels": int(pixels),
+            "open_beam": bool(data["open_beam"][region]),
+        }
+        if mixture is not None and np.any(mixture[region] > 0):
+            record["mix_of"] = {
+                int(j): round(float(w), 3)
+                for j, w in enumerate(mixture[region])
+                if w > 0
+            }
+        records.append(record)
+    return records
+
+
 def classify_sections(
-    path: str | Path,
+    path: str | Path | Mapping[str, np.ndarray],
     model,
     classes: Sequence[str],
     top: int = 3,
@@ -273,7 +302,8 @@ def classify_sections(
     It needs the uncertainties of the spectra in the file.
 
     Args:
-        path: The ``.npz`` file written by ``save_segmentation``.
+        path: The ``.npz`` file written by ``save_segmentation``, or the
+            arrays of ``segmentation_arrays``.
         model: The trained network.
         classes: The names of its classes.
         top: How many of the most likely elements to report.
@@ -289,17 +319,13 @@ def classify_sections(
         and for the others the predicted element and the ``top`` most
         likely elements with their probabilities.
     """
-    with np.load(path) as data:
-        spectra = np.asarray(data["spectra_samples"], dtype=float)
-        open_beam = np.asarray(data["open_beam"], dtype=bool)
-        pixels = np.asarray(data["region_pixels"], dtype=int)
-        mixture = data.get("mixture_of_region")
-        errors = (
-            np.asarray(data["spectra_uncertainties"], dtype=float)
-            if "spectra_uncertainties" in data
-            else None
-        )
-        edges = np.asarray(data["x_bins"], dtype=float) if "x_bins" in data else None
+    data = load_sections(path)
+    spectra = np.asarray(data["spectra_samples"], dtype=float)
+    open_beam = np.asarray(data["open_beam"], dtype=bool)
+    errors = data.get("spectra_uncertainties")
+    errors = None if errors is None else np.asarray(errors, dtype=float)
+    edges = data.get("x_bins")
+    edges = None if edges is None else np.asarray(edges, dtype=float)
 
     if energy_scale != 1.0:
         if edges is None:
@@ -311,20 +337,7 @@ def classify_sections(
         if errors is not None:
             errors = rescale(errors, centres, energy_scale)
 
-    records = []
-    for region in range(len(spectra)):
-        record = {
-            "region": region,
-            "pixels": int(pixels[region]),
-            "open_beam": bool(open_beam[region]),
-        }
-        if mixture is not None and np.any(mixture[region] > 0):
-            record["mix_of"] = {
-                int(j): round(float(w), 3)
-                for j, w in enumerate(mixture[region])
-                if w > 0
-            }
-        records.append(record)
+    records = section_records(data)
 
     wanted = [r for r in range(len(spectra)) if not open_beam[r]]
     if wanted:
@@ -383,6 +396,59 @@ def _format(record: dict) -> str:
         f"{k} {v:.2f}" + (f"±{spread[k]:.2f}" if spread.get(k, 0.0) > 0 else "")
         for k, v in record["probabilities"].items()
     )
+
+
+def describe_record(record: dict) -> list[str]:
+    """A section's record as lines of text: its element, layer and search.
+
+    The record is one of those :func:`classify_sections` or
+    :func:`section_records` gives; ``record["search"]`` may be a
+    ``SearchResult`` or its ``to_dict()``.
+    """
+    head = f"  section {record['region']} ({record['pixels']} px)"
+    if record["open_beam"]:
+        return [f"{head}: open beam, not classified"]
+    mix = ""
+    if "mix_of" in record:
+        mix = (
+            " [looks like "
+            + " + ".join(f"{w:.2f} x section {j}" for j, w in record["mix_of"].items())
+            + "]"
+        )
+    if "element" in record:
+        lines = [f"{head}: {record['element']} ({_format(record)}){mix}"]
+    else:
+        lines = [f"{head}{mix}"]
+    if "layer" in record:
+        layer = record["layer"]
+        lines.append(
+            f"    on top of section {layer['over']} "
+            f"(k {layer['k']:.2f}, explains {layer['explained']:.0%}, "
+            f"dip {layer['dip_sigma']:.0f} sigma): "
+            f"{layer['element']} ({_format(layer)})"
+            + (
+                " - the base's own element, so most likely a thickness difference"
+                if layer["same_as_base"]
+                else ""
+            )
+        )
+    found = record.get("search")
+    if found is not None:
+        if isinstance(found, dict):
+            elements = [f"{e}" for e in found["elements"]] + [
+                f"{e}?" for e in found["tentative"]
+            ]
+            summary = " ".join(elements) or "none"
+            start, end = found["reduced_chi2_start"], found["reduced_chi2_end"]
+        else:
+            summary = found.summary()
+            start, end = found.reduced_chi2_start, found.reduced_chi2_end
+        lines.append(
+            f"    ENDF search: {summary} (reduced chi2 {start:.1f} -> {end:.1f})"
+        )
+    if "search_error" in record:
+        lines.append(f"    ENDF search failed: {record['search_error']}")
+    return lines
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -483,7 +549,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: could not build the candidates: {exc}", file=sys.stderr)
             return 2
-        trial_scales = scales_for(DEFAULT_FLIGHT_PATH_RANGE, args.used_flight_path)
 
     results = {}
     scales = {}
@@ -494,17 +559,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             scale = (args.used_flight_path / length) ** 2
         elif args.calibrate:
             try:
-                with np.load(path) as data:
-                    edges = np.asarray(data["x_bins"], dtype=float)
-                    estimate = estimate_scale(
-                        np.asarray(data["spectra_samples"], dtype=float),
-                        np.asarray(data["spectra_uncertainties"], dtype=float),
-                        np.sqrt(edges[1:] * edges[:-1]),
-                        templates,
-                        scales=trial_scales,
-                        used_flight_path=args.used_flight_path,
-                        skip=np.asarray(data["open_beam"], dtype=bool),
-                    )
+                estimate = segmentation_scale(
+                    path, templates, used_flight_path=args.used_flight_path
+                )
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not calibrate {path}: {exc}", file=sys.stderr)
                 return 1
@@ -538,8 +595,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 1
             for record in records:
                 if record["region"] in searches:
-                    record["search"] = searches[record["region"]].to_dict()
-        results[str(path)] = records
+                    record["search"] = searches[record["region"]]
         print(f"\n{path.name}")
         if scale != 1.0:
             print(
@@ -547,41 +603,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"(flight path {args.used_flight_path / np.sqrt(scale):.3f} m)"
             )
         for record in records:
-            head = f"  section {record['region']} ({record['pixels']} px)"
-            if record["open_beam"]:
-                print(f"{head}: open beam, not classified")
-                continue
-            probabilities = _format(record)
-            mix = ""
-            if "mix_of" in record:
-                mix = (
-                    " [looks like "
-                    + " + ".join(
-                        f"{w:.2f} x section {j}" for j, w in record["mix_of"].items()
-                    )
-                    + "]"
-                )
-            print(f"{head}: {record['element']} ({probabilities}){mix}")
-            if "layer" in record:
-                layer = record["layer"]
-                layer_probabilities = _format(layer)
-                print(
-                    f"    on top of section {layer['over']} "
-                    f"(k {layer['k']:.2f}, explains {layer['explained']:.0%}, "
-                    f"dip {layer['dip_sigma']:.0f} sigma): "
-                    f"{layer['element']} ({layer_probabilities})"
-                    + (
-                        " - the base's own element, so most likely a thickness difference"
-                        if layer["same_as_base"]
-                        else ""
-                    )
-                )
-            if record["region"] in searches:
-                found = searches[record["region"]]
-                print(
-                    f"    ENDF search: {found.summary()} (reduced chi2 "
-                    f"{found.reduced_chi2_start:.1f} -> {found.reduced_chi2_end:.1f})"
-                )
+            print("\n".join(describe_record(record)))
+            if "search" in record:
+                record["search"] = record["search"].to_dict()
+        results[str(path)] = records
 
     if args.output is not None:
         if scales:
