@@ -418,11 +418,31 @@ def _atomic_number(symbol: str) -> int:
         raise ValueError(f"Unknown element symbol: {symbol}") from exc
 
 
+def _endf_folders(folder: Path) -> list[Path]:
+    """The folders inside ``folder`` whose names start with ``ENDF``."""
+    try:
+        return [
+            child
+            for child in folder.iterdir()
+            if child.name.upper().startswith("ENDF") and child.is_dir()
+        ]
+    except OSError:
+        return []
+
+
 def find_database_root(start: str | Path | None = None) -> Path:
     """Locate an ENDF/B-VIII.0 database root.
 
     Searches the current directory and its parents for a directory containing
-    a ``neutrons`` subdirectory with ENDF files in it.
+    a ``neutrons`` subdirectory with ENDF files in it: the directory itself,
+    or one or two levels of folders named ``ENDF...`` inside it.
+
+    Only folders named ``ENDF...`` are looked into, so that the search does
+    not wander into unrelated folders of an ancestor. Without that, a search
+    from a temporary folder under ``%LOCALAPPDATA%`` found the downloaded
+    copy in ``%LOCALAPPDATA%\\nrti-analysis``, which is the download's own
+    place in the lookup order (see
+    :func:`nrti_analysis.endf_data.download.database_root`).
 
     Raises
     ------
@@ -432,13 +452,9 @@ def find_database_root(start: str | Path | None = None) -> Path:
     current = Path(start or Path.cwd()).resolve()
     for candidate in (current, *current.parents):
         # The release ships as <root>/ENDF-B-VIII.0/ENDF-B-VIII.0/neutrons/,
-        # so search the candidate itself and a few levels of nesting.
-        for base in (candidate, *candidate.glob("*")):
-            if not base.is_dir():
-                continue
-            for level in (base, *base.glob("*")):
-                if not level.is_dir():
-                    continue
+        # so search the candidate itself and two levels of ENDF folders.
+        for base in (candidate, *_endf_folders(candidate)):
+            for level in (base, *_endf_folders(base)):
                 neutrons = level / "neutrons"
                 if neutrons.is_dir() and any(neutrons.glob("n-*.endf")):
                     return level
