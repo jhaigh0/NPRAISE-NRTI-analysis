@@ -14,8 +14,8 @@ matplotlib.use("Agg")
 import numpy as np
 
 from nrti_analysis import AnalysisResult, NRTIAnalysis
+from nrti_analysis.analysis.candidates import candidates_for
 from nrti_analysis.analysis.element_search import SearchResult
-from nrti_analysis.analysis.energy_calibration import ALL_CANDIDATES
 from nrti_analysis.analysis.segmentation import (
     SegmentationConfig,
     load_sections,
@@ -248,7 +248,7 @@ class RunTests(unittest.TestCase):
         built = mock.Mock(side_effect=_fake_templates)
         with mock.patch("nrti_analysis.pipeline.candidate_templates", built):
             fitted = analysis.classify_fit(self.result)
-        self.assertEqual(built.call_args.args[1], ALL_CANDIDATES)
+        self.assertEqual(built.call_args.args[1], candidates_for(X_BINS))
         self.assertTrue(any("fit" in s for s in fitted.sections))
 
     def test_the_cnn_needs_a_model(self):

@@ -60,6 +60,7 @@ from typing import Any
 
 import numpy as np
 
+from nrti_analysis.analysis.candidates import candidates_for
 from nrti_analysis.analysis.classify_sections import (
     classify_sections,
     describe_record,
@@ -76,7 +77,6 @@ from nrti_analysis.analysis.element_search import (
     search_sections,
 )
 from nrti_analysis.analysis.energy_calibration import (
-    ALL_CANDIDATES,
     DEFAULT_FLIGHT_PATH_RANGE,
     DEFAULT_USED_FLIGHT_PATH,
     ScaleEstimate,
@@ -154,7 +154,8 @@ class NRTIAnalysis:
         flight_path_range: The plausible true flight paths (m) searched
             by ``calibrate``.
         candidates: The elements whose templates are used. By default
-            every element with a resonance between 1 and 500 eV (and, for
+            every element that could be seen in the run's energy range,
+            looked up in a table shipped with the package (and, for
             ``calibrate``, the CNN's classes).
 
     **CNN** (runs in :meth:`run` when ``cnn_model`` is given)
@@ -520,14 +521,14 @@ class NRTIAnalysis:
         element's dips; the fit uses the candidates alone, so that it does
         not depend on the CNN.
         """
+        edges = np.ascontiguousarray(x_bins, dtype=float)
         if self.candidates is not None:
             candidates = list(self.candidates)
         else:
-            candidates = list(ALL_CANDIDATES)
+            candidates = candidates_for(edges)
             if with_cnn_classes and self.cnn_model is not None:
                 classes = self._model()[1]
                 candidates = list(dict.fromkeys(candidates + list(classes)))
-        edges = np.ascontiguousarray(x_bins, dtype=float)
         key = ("templates", edges.tobytes(), tuple(candidates))
         if key not in self._cache:
             self._say(f"building the ENDF templates of {len(candidates)} elements")

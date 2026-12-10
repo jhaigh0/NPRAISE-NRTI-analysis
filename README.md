@@ -33,9 +33,21 @@ same job independently and can be used on their own or together:
 - **the CNN** (`cnn_model=`): a network trained by `scripts/train_cnn.py`.
   It only knows the elements it was trained on.
 - **the fit** (`fit=True`): a greedy fit of the ENDF cross-section
-  templates of every element with a resonance between 1 and 500 eV. It
-  adds the element that improves the fit most, until none improves it
-  significantly.
+  templates of every element that could be seen in the run's energy
+  range. It adds the element that improves the fit most, until none
+  improves it significantly.
+
+The candidate elements of the calibration and the fit follow the run's
+energy range. An element is a candidate when a sample of it up to 0.3
+atoms per barn thick would give the spectrum a shape clearly (5σ) not
+flat, which counts the wings of strong resonances outside the range as
+well as dips inside it (Ti, Cr, Ni and Fe are seen between 1 and 500 eV
+that way). The test is looked up in a table shipped with the package
+(`analysis/visible_cross_sections.npz`) of every element's broadened
+ENDF cross-section from 0.1 eV to 20 keV, so it takes about a second.
+Noble gases and elements without a stable isotope (except Th and U)
+are left out. `scripts/build_visibility_table.py` rebuilds the table.
+`candidates=` (or `--candidates`) gives a list of your own.
 
 `NRTIAnalysis` takes every setting as a keyword and runs the steps in
 memory:
@@ -1882,8 +1894,8 @@ candidate element at four thicknesses, and the profiles of the sections
 are summed, since they share one axis. The search covers flight paths
 of 22.8 to 23.7 m (`--flight-path-range`).
 
-The candidates are **every** element with a visible resonance between
-1 and 500 eV (`ALL_CANDIDATES`, 59 elements), not only the network's
+The candidates are **every** element that could be seen in the run's
+energy range (see "Running the analysis"), not only the network's
 classes. With only the classes, the Hg run lined Hg's dips up with
 another element's at 24.05 m, and the Gd-Ta run did the same at
 24.17 m.
@@ -1963,9 +1975,9 @@ is the size of the training set rather than the capacity of the network.
 #### Searching for the elements of a section (open set)
 
 `src/nrti_analysis/analysis/element_search.py` finds the elements of a spectrum
-without a list of expected ones. It tries every element with a visible
-resonance between 1 and 500 eV (the 59 of `ALL_CANDIDATES`), so it can
-find an element that no network was trained on.
+without a list of expected ones. It tries every element that could be
+seen in the run's energy range, so it can find an element that no
+network was trained on.
 
 ```bash
 pixi run python -m nrti_analysis.analysis.element_search --segmentation regions.npz --output search.json

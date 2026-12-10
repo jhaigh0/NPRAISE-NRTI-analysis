@@ -1,9 +1,9 @@
 """Find which elements a spectrum contains by a greedy fit of ENDF templates.
 
 A CNN only knows the elements it was trained on. This search tries every
-candidate element with a resonance in range (by default the 59 of
-:data:`~nrti_analysis.analysis.energy_calibration.ALL_CANDIDATES`), so it can
-find an element nobody expected, such as the Hf in a piece of Zr.
+element that could be seen in the run's energy range (see
+:func:`~nrti_analysis.analysis.candidates.candidates_for`), so it can find an
+element nobody expected, such as the Hf in a piece of Zr.
 
 The spectrum is fitted in log transmission, where the absorption of the
 elements of a sample adds::
@@ -73,7 +73,6 @@ from pathlib import Path
 import numpy as np
 
 from nrti_analysis.analysis.energy_calibration import (
-    ALL_CANDIDATES,
     DEFAULT_FLIGHT_PATH_RANGE,
     DEFAULT_USED_FLIGHT_PATH,
     GridTemplates,
@@ -83,8 +82,7 @@ from nrti_analysis.analysis.energy_calibration import (
     scales_for,
 )
 
-# The energy range searched, in eV: the range the candidates were chosen
-# for (each has a visible resonance in it).
+# The energy range searched, in eV: the range of the nGEM measurements.
 DEFAULT_ENERGY_RANGE = (1.0, 500.0)
 
 # Bins darker than this are left out: ln T of a black dip is only noise.
@@ -408,8 +406,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--candidates",
         nargs="+",
-        default=list(ALL_CANDIDATES),
-        help="The elements to try.",
+        default=None,
+        help="The elements to try (default: every element that could be seen in "
+        "the run's energy range).",
     )
     parser.add_argument(
         "--flight-path",

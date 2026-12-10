@@ -33,6 +33,8 @@ from pathlib import Path
 
 import numpy as np
 
+from nrti_analysis.analysis.candidates import candidates_for
+
 # The flight path the example runs were converted with: the source at
 # z = 22.8 m and the detector at z = 0.63 m.
 DEFAULT_USED_FLIGHT_PATH = 23.43
@@ -46,72 +48,6 @@ DEFAULT_SCALES = np.linspace(0.94, 1.06, 241)
 # a candidate can otherwise line them up with another element's at an
 # absurd scale (the Hg run against elements without Hg gave 24.05 m).
 DEFAULT_FLIGHT_PATH_RANGE = (22.8, 23.7)
-
-# Every element the ENDF database gives a visible resonance between 1 and
-# 500 eV (Y and Pb have none). The candidates for the calibration should
-# be broad, not just the elements a classifier knows, because an unknown
-# element is exactly what the calibration must not be misled by.
-ALL_CANDIDATES = [
-    "Sc",
-    "Ti",
-    "V",
-    "Cr",
-    "Mn",
-    "Fe",
-    "Co",
-    "Ni",
-    "Cu",
-    "Zn",
-    "Ga",
-    "Ge",
-    "As",
-    "Se",
-    "Br",
-    "Rb",
-    "Sr",
-    "Zr",
-    "Nb",
-    "Mo",
-    "Ru",
-    "Rh",
-    "Pd",
-    "Ag",
-    "Cd",
-    "In",
-    "Sn",
-    "Sb",
-    "Te",
-    "I",
-    "Cs",
-    "Ba",
-    "La",
-    "Ce",
-    "Pr",
-    "Nd",
-    "Sm",
-    "Eu",
-    "Gd",
-    "Tb",
-    "Dy",
-    "Ho",
-    "Er",
-    "Tm",
-    "Yb",
-    "Lu",
-    "Hf",
-    "Ta",
-    "W",
-    "Re",
-    "Os",
-    "Ir",
-    "Pt",
-    "Au",
-    "Hg",
-    "Tl",
-    "Bi",
-    "Th",
-    "U",
-]
 
 
 def scales_for(
@@ -385,19 +321,23 @@ def element_templates(generator, symbols: Sequence[str], n_densities: int = 4) -
 
 
 def candidate_templates(
-    x_bins: np.ndarray, candidates: Sequence[str] = ALL_CANDIDATES
+    x_bins: np.ndarray, candidates: Sequence[str] | None = None
 ) -> tuple[dict, object]:
     """The templates of the candidates on a run's energy bins, from ENDF alone.
 
     Args:
         x_bins: The edges of the run's energy bins, in meV.
-        candidates: The elements to make templates for.
+        candidates: The elements to make templates for. By default every
+            element that could be seen in the energies the bins cover
+            (:func:`~nrti_analysis.analysis.candidates.candidates_for`).
 
     Returns:
         The templates, and the generator they came from.
     """
     from nrti_analysis.analysis.synthesize import SyntheticGenerator
 
+    if candidates is None:
+        candidates = candidates_for(x_bins)
     generator = SyntheticGenerator.from_grid(x_bins, candidates)
     return element_templates(generator, list(candidates)), generator
 
@@ -407,10 +347,18 @@ class GridTemplates:
 
     Runs binned the same way share their templates, so a command given
     several segmentations builds them only once.
+
+    Args:
+        candidates: The elements, or None for every element that could be
+            seen in each grid's energies.
+        extra: Elements added to the candidates of every grid.
     """
 
-    def __init__(self, candidates: Sequence[str] = ALL_CANDIDATES):
-        self.candidates = list(candidates)
+    def __init__(
+        self, candidates: Sequence[str] | None = None, extra: Sequence[str] = ()
+    ):
+        self.candidates = None if candidates is None else list(candidates)
+        self.extra = list(extra)
         self._built: dict[bytes, tuple[dict, object]] = {}
 
     def __call__(self, x_bins: np.ndarray) -> tuple[dict, object]:
@@ -418,7 +366,11 @@ class GridTemplates:
         edges = np.ascontiguousarray(x_bins, dtype=float)
         key = edges.tobytes()
         if key not in self._built:
-            self._built[key] = candidate_templates(edges, self.candidates)
+            candidates = (
+                candidates_for(edges) if self.candidates is None else self.candidates
+            )
+            candidates = list(dict.fromkeys(candidates + self.extra))
+            self._built[key] = candidate_templates(edges, candidates)
         return self._built[key]
 
 
@@ -474,9 +426,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--candidates",
         nargs="+",
-        default=list(ALL_CANDIDATES),
+        default=None,
         help="The elements whose dips the runs are lined up with (default: every "
-        "element with a visible resonance between 1 and 500 eV).",
+        "element that could be seen in the run's energy range).",
     )
     parser.add_argument(
         "--flight-path-range",

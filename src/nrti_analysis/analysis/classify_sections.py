@@ -49,7 +49,6 @@ import numpy as np
 from nrti_analysis.analysis.cnn import load_model, member_probabilities, predict
 from nrti_analysis.analysis.element_search import search_sections
 from nrti_analysis.analysis.energy_calibration import (
-    ALL_CANDIDATES,
     DEFAULT_USED_FLIGHT_PATH,
     GridTemplates,
     rescale,
@@ -545,12 +544,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         print(f"the CNN's classes: {', '.join(classes)}")
 
-    # every element with resonances in range, not just the network's
+    # every element that could be seen in the run, not just the network's
     # classes: an element the network does not know would otherwise be
     # lined up with one it does, at an absurd scale
-    templates_of = GridTemplates(
-        list(dict.fromkeys(list(ALL_CANDIDATES) + list(classes)))
-    )
+    templates_of = GridTemplates(extra=classes)
 
     results = {}
     scales = {}
