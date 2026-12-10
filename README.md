@@ -598,12 +598,8 @@ work together:
 | `src/nrti_analysis/endf_data/resonance.py` | Reconstructs the cross-section (ENDF-102) from the resonance parameters |
 | `src/nrti_analysis/endf_data/rmatrix.py` | Handles the R-matrix (LRF=7) evaluations, e.g. Cu |
 
-The `endf` library is already a declared dependency in `pixi.toml`:
-
-````toml
-[pypi-dependencies]
-endf = { git = "https://github.com/paulromano/endf-python.git" }
-````
+The ENDF files are parsed with the [`endf`](https://github.com/paulromano/endf-python)
+library, which is installed from conda-forge (`endf` in `pixi.toml`).
 
 ### Locating the database
 
