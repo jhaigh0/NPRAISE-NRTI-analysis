@@ -48,7 +48,7 @@ result = NRTIAnalysis(
     empty="empty.nxs",
     calibrate=True,          # find the true flight path first
     fit=True,                # identify the elements by the fit
-    cnn_model="cnn.pt",      # and/or by the CNN (needs the `ml` environment)
+    cnn_model="cnn.safetensors",      # and/or by the CNN (needs the `ml` environment)
     pool=3,                  # any segmentation setting, e.g. merge_sigma=5.0
 ).run()
 
@@ -64,6 +64,9 @@ result.save_json("result.json")
   `dictionary_all_elements.npz` (the `dictionary=` setting) and the ENDF
   database, which is downloaded the first time it is needed (see
   [Locating the database](#locating-the-database)).
+- `cnn_model` is a `.safetensors` file from `scripts/train_cnn.py`, or
+  `"default"` for the network shipped with the package (none is shipped
+  yet; see `src/nrti_analysis/models/`).
 - The settings of each method start with its name: `cnn_threshold`,
   `cnn_top`, ... and `fit_sigma`, `fit_max_elements`, ...
 - `result.sections` holds a record per section, with the CNN's answer
@@ -78,7 +81,7 @@ leaves the one it was given as it was, so you can segment once and then try
 each method with different settings:
 
 ```python
-analysis = NRTIAnalysis(sample="sample.nxs", empty="empty.nxs", cnn_model="cnn.pt")
+analysis = NRTIAnalysis(sample="sample.nxs", empty="empty.nxs", cnn_model="cnn.safetensors")
 
 sections = analysis.segment()                     # segment once
 sections = analysis.calibrate_energy(sections)    # optional
@@ -101,7 +104,7 @@ first.
 
 ```bash
 pixi run nrti-segment --sample sample.nxs --empty empty.nxs --output regions.npz --plot regions.png
-pixi run -e ml nrti-classify --segmentation regions.npz --calibrate --cnn-model cnn.pt --fit
+pixi run -e ml nrti-classify --segmentation regions.npz --calibrate --cnn-model cnn.safetensors --fit
 ```
 
 `nrti-classify` runs the CNN with `--cnn-model`, the fit with `--fit`, or
@@ -1598,14 +1601,28 @@ retraining it:
 
 ```bash
 pixi run -e ml python scripts/train_cnn.py \
-    --dictionary dictionary_all_elements.npz --model cnn.pt
+    --dictionary dictionary_all_elements.npz --model cnn.safetensors
 ```
 
 ```python
 from nrti_analysis.analysis.cnn import load_model, predict
 
-model, classes = load_model("cnn.pt")
+model, classes = load_model("cnn.safetensors")
 predictions, probabilities = predict(model, spectra, classes)
+```
+
+The network is saved in the [safetensors](https://huggingface.co/docs/safetensors)
+format: the weights, with the classes, the settings needed to rebuild the
+network, the training metadata and (for a multi-label network) its
+per-class thresholds in the file's header. Unlike a pickled PyTorch
+checkpoint, loading it cannot run code. The thresholds saved with a
+network are used when no `--threshold` / `cnn_threshold` is given.
+
+Networks saved earlier as `.pt` checkpoints still load (their plain data
+only), and can be converted, with their thresholds:
+
+```bash
+pixi run -e ml python scripts/convert_model.py cnn.pt cnn.safetensors --thresholds thresholds.npy
 ```
 
 Elements with no measured standard can be added to the training set with
@@ -1615,7 +1632,7 @@ out before the network sees a spectrum, so only the noise depends on it):
 
 ```bash
 pixi run -e ml python scripts/train_cnn.py \
-    --dictionary dictionary_all_elements.npz --unmeasured Gd Ta --model cnn.pt
+    --dictionary dictionary_all_elements.npz --unmeasured Gd Ta --model cnn.safetensors
 ```
 
 They cannot be scored, because there is nothing measured to test them on,
@@ -1635,7 +1652,7 @@ spectrum is called every element above `--threshold` (0.5), e.g.
 
 ```bash
 pixi run -e ml python scripts/train_cnn.py --dictionary dictionary_all_elements.npz \
-    --unmeasured Gd Ta --max-elements 2 --model cnn_multi.pt
+    --unmeasured Gd Ta --max-elements 2 --model cnn_multi.safetensors
 ```
 
 Two things make the multi-label training set work:
@@ -1733,7 +1750,7 @@ to a trained network, and skips the sections flagged `open_beam`:
 
 ```bash
 pixi run -e ml nrti-classify \
-    --segmentation regions.npz --cnn-model cnn.pt --output classes.json
+    --segmentation regions.npz --cnn-model cnn.safetensors --output classes.json
 ```
 
 On the example runs, with Gd and Ta in the training set, the Au and In
@@ -1856,8 +1873,8 @@ can be found from the run's own dips:
 
 ```bash
 pixi run python -m nrti_analysis.analysis.energy_calibration --segmentation regions.npz
-pixi run -e ml nrti-classify --calibrate --segmentation regions.npz --cnn-model cnn.pt
-pixi run -e ml nrti-classify --flight-path 23.17 --segmentation regions.npz --cnn-model cnn.pt
+pixi run -e ml nrti-classify --calibrate --segmentation regions.npz --cnn-model cnn.safetensors
+pixi run -e ml nrti-classify --flight-path 23.17 --segmentation regions.npz --cnn-model cnn.safetensors
 ```
 
 Each section's spectrum is slid along the energy axis. At every trial

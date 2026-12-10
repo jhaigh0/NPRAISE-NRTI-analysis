@@ -31,7 +31,7 @@ The steps can also be run one at a time, e.g. to segment once and then try
 each method with different settings. Each step returns a new result and
 leaves the one it was given as it was::
 
-    analysis = NRTIAnalysis(sample="sample.nxs", empty="empty.nxs", cnn_model="cnn.pt")
+    analysis = NRTIAnalysis(sample="sample.nxs", empty="empty.nxs", cnn_model="cnn.safetensors")
     sections = analysis.segment()
     sections = analysis.calibrate_energy(sections)   # optional
     by_cnn = analysis.classify_cnn(sections)
@@ -162,10 +162,13 @@ class NRTIAnalysis:
     **CNN** (runs in :meth:`run` when ``cnn_model`` is given)
 
     Attributes:
-        cnn_model: The trained network (``.pt``) from ``scripts/train_cnn.py``.
+        cnn_model: The trained network (``.safetensors``, or an older
+            ``.pt``) from ``scripts/train_cnn.py``, or ``"default"`` for the
+            network shipped with the package.
         cnn_threshold: The probability above which a multi-label network calls
-            an element present: one value, one per class, or the ``.npy``
-            file of per-class thresholds saved with the network.
+            an element present: one value, one per class, or a ``.npy`` file
+            of per-class thresholds. By default the thresholds saved with
+            the network, or 0.5.
         cnn_top: How many of the most likely elements to report.
         cnn_layers: Whether to classify the layer on top of a section that is
             another section with something on top.
@@ -237,7 +240,7 @@ class NRTIAnalysis:
 
     # CNN
     cnn_model: str | Path | None = None
-    cnn_threshold: float | Sequence[float] | str | Path = 0.5
+    cnn_threshold: float | Sequence[float] | str | Path | None = None
     cnn_top: int = 3
     cnn_layers: bool = True
     cnn_layer_sigma: float = 5.0
@@ -534,7 +537,7 @@ class NRTIAnalysis:
         return self._cache[key]
 
     def _threshold(self):
-        """The threshold, read from its file when it is one."""
+        """The threshold, read from its file when it is one (None: the network's)."""
         if isinstance(self.cnn_threshold, (str, Path)):
             return np.load(self.cnn_threshold)
         return self.cnn_threshold

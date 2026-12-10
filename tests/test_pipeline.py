@@ -278,7 +278,7 @@ class ModelTests(unittest.TestCase):
         sample, empty, _, _ = _scene(np.random.default_rng(1), counts=200.0)
         model = build_model(2, N_BINS, pool=8)
         with tempfile.TemporaryDirectory() as folder:
-            path = save_model(model, Path(folder) / "cnn.pt", ["Aa", "Bb"])
+            path = save_model(model, Path(folder) / "cnn.safetensors", ["Aa", "Bb"])
             result = NRTIAnalysis(
                 sample=sample,
                 empty=empty,
@@ -300,7 +300,7 @@ class ModelTests(unittest.TestCase):
         sample, empty, _, _ = _scene(np.random.default_rng(1), counts=200.0)
         model = build_model(2, N_BINS, pool=8)
         with tempfile.TemporaryDirectory() as folder:
-            path = save_model(model, Path(folder) / "cnn.pt", ["Aa", "Bb"])
+            path = save_model(model, Path(folder) / "cnn.safetensors", ["Aa", "Bb"])
             analysis = NRTIAnalysis(
                 sample=sample,
                 empty=empty,

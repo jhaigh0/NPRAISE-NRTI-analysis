@@ -14,7 +14,7 @@ The trained network can be saved with ``--model`` and used again
 without retraining it::
 
     pixi run -e ml python scripts/train_cnn.py \\
-        --dictionary dictionary_all_elements.npz --model cnn.pt
+        --dictionary dictionary_all_elements.npz --model cnn.safetensors
 
 Example::
 

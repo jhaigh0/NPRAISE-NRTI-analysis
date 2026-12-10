@@ -5,10 +5,13 @@ rather than the default one. They are skipped when it is not installed,
 so that the default environment can still run the whole suite.
 """
 
+import json
+import pickle
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -22,6 +25,35 @@ try:
     HAS_TORCH = True
 except ImportError:  # pragma: no cover - depends on the environment
     HAS_TORCH = False
+
+
+def _header(path):
+    """The header save_model writes into a .safetensors file."""
+    from safetensors import safe_open
+
+    with safe_open(str(path), framework="pt") as handle:
+        return json.loads(handle.metadata()["nrti_analysis"])
+
+
+def _legacy(model, path, classes, drop=()):
+    """Save a network as the PyTorch checkpoints written before safetensors."""
+    checkpoint = {
+        "classes": list(classes),
+        "pool": int(model.pool.output_size),
+        "n_features": int(model.mean.shape[-1]),
+        "multilabel": bool(model.multilabel),
+        "features": model.feature_kind,
+        "metadata": {"accuracy": 0.9},
+        "state_dict": model.state_dict(),
+    }
+    for key in drop:
+        del checkpoint[key]
+    torch.save(checkpoint, path)
+    return path
+
+
+class _Payload:
+    """An object a pickle would rebuild (and could run code to do so)."""
 
 
 @unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
@@ -40,21 +72,21 @@ class CheckpointTests(unittest.TestCase):
 
     def test_the_file_is_written(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "nested" / "cnn.pt"
+            path = Path(tmp) / "nested" / "cnn.safetensors"
             written = save_model(self.model, path, self.classes)
             self.assertTrue(written.is_file())
             self.assertGreater(written.stat().st_size, 0)
 
     def test_the_classes_are_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cnn.pt"
+            path = Path(tmp) / "cnn.safetensors"
             save_model(self.model, path, self.classes)
             _, classes = load_model(path)
             self.assertEqual(classes, self.classes)
 
     def test_the_predictions_are_the_same_after_loading(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cnn.pt"
+            path = Path(tmp) / "cnn.safetensors"
             save_model(self.model, path, self.classes)
             loaded, classes = load_model(path)
 
@@ -70,7 +102,7 @@ class CheckpointTests(unittest.TestCase):
 
     def test_the_normalisation_survives(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cnn.pt"
+            path = Path(tmp) / "cnn.safetensors"
             save_model(self.model, path, self.classes)
             loaded, _ = load_model(path)
             self.assertTrue(torch.allclose(self.model.mean, loaded.mean))
@@ -78,21 +110,84 @@ class CheckpointTests(unittest.TestCase):
 
     def test_the_metadata_is_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cnn.pt"
+            path = Path(tmp) / "cnn.safetensors"
             save_model(self.model, path, self.classes, metadata={"accuracy": 0.95})
-            checkpoint = torch.load(path, weights_only=False)
-            self.assertEqual(checkpoint["metadata"]["accuracy"], 0.95)
+            self.assertEqual(_header(path)["metadata"]["accuracy"], 0.95)
 
     def test_the_pool_is_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cnn.pt"
+            path = Path(tmp) / "cnn.safetensors"
             save_model(self.model, path, self.classes)
-            checkpoint = torch.load(path, weights_only=False)
-            self.assertEqual(checkpoint["pool"], self.pool)
+            self.assertEqual(_header(path)["pool"], self.pool)
+            loaded, _ = load_model(path)
+        self.assertEqual(loaded.pool.output_size, self.pool)
+
+    def test_the_thresholds_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cnn.safetensors"
+            save_model(self.model, path, self.classes)
+            plain, _ = load_model(path)
+            save_model(self.model, path, self.classes, thresholds=[0.2, 0.5, 0.7])
+            loaded, _ = load_model(path)
+            with self.assertRaises(ValueError):
+                save_model(self.model, path, self.classes, thresholds=[0.2, 0.5])
+        self.assertIsNone(plain.thresholds)
+        np.testing.assert_allclose(loaded.thresholds, [0.2, 0.5, 0.7])
+
+    def test_a_file_from_a_newer_version_is_refused(self):
+        from safetensors.torch import load_file, save_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cnn.safetensors"
+            save_model(self.model, path, self.classes)
+            header = _header(path)
+            header["format"] = 99
+            save_file(
+                load_file(str(path)), str(path), {"nrti_analysis": json.dumps(header)}
+            )
+            with self.assertRaises(ValueError):
+                load_model(path)
+
+    def test_an_old_checkpoint_gives_the_same_predictions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, classes = load_model(
+                _legacy(self.model, Path(tmp) / "cnn.pt", self.classes)
+            )
+        spectra = np.random.default_rng(0).uniform(0.5, 1.5, size=(4, self.n_features))
+        np.testing.assert_allclose(
+            predict(old, spectra, classes)[1],
+            predict(self.model, spectra, self.classes)[1],
+            atol=1.0e-6,
+        )
+
+    def test_a_shipped_network_is_loaded_by_name(self):
+        from nrti_analysis.analysis import cnn
+
+        with tempfile.TemporaryDirectory() as tmp:
+            save_model(self.model, Path(tmp) / "default.safetensors", self.classes)
+            with mock.patch.object(cnn, "MODELS_DIR", Path(tmp)):
+                self.assertEqual(cnn.bundled_models(), ["default"])
+                _, classes = load_model("default")
+                with self.assertRaises(FileNotFoundError):
+                    load_model("other")
+        self.assertEqual(classes, self.classes)
+
+    def test_a_missing_file_is_named_in_the_error(self):
+        with self.assertRaisesRegex(FileNotFoundError, "missing.safetensors"):
+            load_model("missing.safetensors")
+
+    def test_an_old_checkpoint_with_code_in_it_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = _legacy(self.model, Path(tmp) / "cnn.pt", self.classes)
+            checkpoint = torch.load(path, weights_only=True)
+            checkpoint["metadata"]["payload"] = _Payload()
+            torch.save(checkpoint, path)
+            with self.assertRaises(pickle.UnpicklingError):
+                load_model(path)
 
     def test_the_probabilities_sum_to_one(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cnn.pt"
+            path = Path(tmp) / "cnn.safetensors"
             save_model(self.model, path, self.classes)
             loaded, classes = load_model(path)
             rng = np.random.default_rng(1)
@@ -176,7 +271,7 @@ class MultilabelTests(unittest.TestCase):
 
     def test_the_flag_survives_saving(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cnn.pt"
+            path = Path(tmp) / "cnn.safetensors"
             save_model(self.model, path, self.classes)
             loaded, _ = load_model(path)
         self.assertTrue(loaded.multilabel)
@@ -185,10 +280,7 @@ class MultilabelTests(unittest.TestCase):
         single = build_model(len(self.classes), 64, pool=8)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "cnn.pt"
-            save_model(single, path, self.classes)
-            checkpoint = torch.load(path, weights_only=False)
-            del checkpoint["multilabel"]
-            torch.save(checkpoint, path)
+            _legacy(single, path, self.classes, drop=("multilabel",))
             loaded, _ = load_model(path)
         self.assertFalse(loaded.multilabel)
 
@@ -301,7 +393,7 @@ class EnsembleTests(unittest.TestCase):
         from nrti_analysis.analysis.cnn import Ensemble
 
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "ensemble.pt"
+            path = Path(tmp) / "ensemble.safetensors"
             save_model(self.ensemble, path, self.classes)
             loaded, classes = load_model(path)
         self.assertIsInstance(loaded, Ensemble)
@@ -361,13 +453,13 @@ class FeatureTests(unittest.TestCase):
 
         model = build_model(2, 64, pool=8, features="depth")
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "cnn.pt"
+            path = Path(tmp) / "cnn.safetensors"
             save_model(model, path, ["Ag", "Au"])
             loaded, _ = load_model(path)
-            checkpoint = torch.load(path, weights_only=False)
-            del checkpoint["features"]
-            torch.save(checkpoint, path)
-            old, _ = load_model(path)
+            legacy = _legacy(
+                model, Path(tmp) / "old.pt", ["Ag", "Au"], drop=("features",)
+            )
+            old, _ = load_model(legacy)
         self.assertEqual(loaded.feature_kind, "depth")
         self.assertEqual(old.feature_kind, "ratio")
 
@@ -409,6 +501,31 @@ class ClassifySectionsTests(unittest.TestCase):
         self.assertNotIn("cnn", records[2])
         self.assertTrue(records[2]["open_beam"])
         self.assertEqual(records[1]["mix_of"], {0: 0.8, 2: 0.2})
+
+    def test_the_thresholds_saved_with_the_network_are_used(self):
+        from nrti_analysis.analysis.classify_sections import classify_sections
+
+        torch.manual_seed(0)
+        classes = ["Ag", "Au"]
+        model = build_model(len(classes), 64, pool=8, multilabel=True)
+        spectra = np.random.default_rng(0).uniform(0.5, 1.0, size=(2, 64))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "regions.npz"
+            np.savez(
+                path,
+                spectra_samples=spectra,
+                open_beam=np.array([False, False]),
+                region_pixels=np.array([100, 50]),
+            )
+            saved = save_model(
+                model, Path(tmp) / "cnn.safetensors", classes, thresholds=[1.0, 1.0]
+            )
+            loaded, _ = load_model(saved)
+            strict = classify_sections(path, loaded, classes)
+            given = classify_sections(path, loaded, classes, threshold=0.0)
+        # nothing passes the saved thresholds of 1, everything passes 0
+        self.assertEqual([r["cnn"]["element"] for r in strict], ["none", "none"])
+        self.assertEqual([r["cnn"]["element"] for r in given], ["Ag+Au", "Ag+Au"])
 
 
 if __name__ == "__main__":

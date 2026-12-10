@@ -1,7 +1,7 @@
 """The 1D CNN that identifies the elements of a neutron spectrum.
 
 This module holds what is needed to use a trained network: building it,
-saving and loading it, and predicting with it. Training it is done by
+saving and loading it (as ``.safetensors`` files), and predicting with it. Training it is done by
 ``scripts/train_cnn.py``, which is not part of the installed package.
 
 PyTorch is imported only when a network is built or used, so the rest of
@@ -10,6 +10,8 @@ the package works without it.
 
 from __future__ import annotations
 
+import json
+import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -19,12 +21,20 @@ __all__ = [
     "FEATURES",
     "Ensemble",
     "build_model",
+    "bundled_models",
     "load_model",
     "member_probabilities",
     "predict",
     "save_model",
 ]
 
+
+# The version of the file layout written by save_model; a file of a later
+# version is refused by load_model rather than misread.
+MODEL_FORMAT = 1
+
+# The networks shipped with the package, loaded by name (``load_model("default")``).
+MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 
 # The kinds of features a network can be trained on, see _features.
 FEATURES = ("ratio", "depth")
@@ -175,44 +185,64 @@ def save_model(
     classes: Sequence[str],
     *,
     metadata: dict | None = None,
+    thresholds: Sequence[float] | None = None,
 ) -> Path:
-    """Save a trained network to a file.
+    """Save a trained network to a ``.safetensors`` file.
 
-    The file holds the weights of the network, the names of the classes
-    it was trained on, and the settings needed to rebuild it. The
+    The file holds the weights of the network (of each member of an
+    ensemble), and in its header the names of the classes it was trained
+    on, the settings needed to rebuild it, and ``metadata``. The
     standardisation of the features is part of the network, so it is
     saved with the weights and does not need to be recomputed.
 
+    The safetensors format holds only arrays and text, so loading a file
+    cannot run code, unlike a pickled PyTorch checkpoint.
+
     Args:
-        model: The trained network.
-        path: Where to write the file.
+        model: The trained network, or an :class:`Ensemble`.
+        path: Where to write the file (by convention ``*.safetensors``).
         classes: The names of the classes, in the order the network
             outputs them.
-        metadata: Anything else worth keeping, such as the accuracy.
+        metadata: Anything else worth keeping, such as the accuracy. It
+            must be JSON-serialisable.
+        thresholds: The per-class thresholds of a multi-label network
+            (``calibrate_thresholds`` in ``scripts/train_cnn.py``), used
+            when no threshold is given to classify with.
 
     Returns:
         The path that was written.
     """
-    import torch
+    from safetensors.torch import save_file
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
     members = model.members if isinstance(model, Ensemble) else [model]
     first = members[0]
-    checkpoint = {
+    header = {
+        "format": MODEL_FORMAT,
         "classes": [str(name) for name in classes],
         "pool": int(first.pool.output_size),
         "n_features": int(first.mean.shape[-1]),
         "multilabel": bool(getattr(first, "multilabel", False)),
         "features": getattr(first, "feature_kind", "ratio"),
+        "members": len(members),
+        "ensemble": isinstance(model, Ensemble),
         "metadata": dict(metadata or {}),
     }
-    if isinstance(model, Ensemble):
-        checkpoint["members"] = [member.state_dict() for member in members]
-    else:
-        checkpoint["state_dict"] = model.state_dict()
-    torch.save(checkpoint, path)
+    if thresholds is not None:
+        values = [float(t) for t in np.ravel(thresholds)]
+        if len(values) != len(classes):
+            raise ValueError(
+                f"There are {len(values)} thresholds for {len(classes)} classes."
+            )
+        header["thresholds"] = values
+    tensors = {
+        f"member{i}.{name}": tensor.detach().cpu().contiguous()
+        for i, member in enumerate(members)
+        for name, tensor in member.state_dict().items()
+    }
+    save_file(tensors, str(path), metadata={"nrti_analysis": json.dumps(header)})
     return path
 
 
@@ -262,35 +292,101 @@ class Ensemble:
 def load_model(path: str | Path):
     """Load a network or an ensemble that was saved by :func:`save_model`.
 
+    Networks saved before the safetensors format (PyTorch ``.pt``
+    checkpoints) are still read, but only their plain data: a checkpoint
+    holding anything else is refused rather than unpickled.
+
     Args:
-        path: The file to read.
+        path: The file to read, or the name of a network shipped with the
+            package (e.g. ``"default"``, see :func:`bundled_models`).
 
     Returns:
         The network (or :class:`Ensemble`), ready to predict, and the
-        names of its classes.
-    """
-    import torch
+        names of its classes. The network's ``thresholds`` are the
+        per-class thresholds saved with it, or None.
 
-    checkpoint = torch.load(path, weights_only=False)
+    Raises:
+        FileNotFoundError: If there is no such file or shipped network.
+    """
+    path = _resolve(path)
+    # a PyTorch checkpoint is a zip; a .safetensors file is not
+    legacy = zipfile.is_zipfile(path)
+    header, states = _read_legacy(path) if legacy else _read_safetensors(path)
 
     def build(state_dict):
         model = build_model(
-            len(checkpoint["classes"]),
-            checkpoint["n_features"],
-            pool=checkpoint["pool"],
-            multilabel=checkpoint.get("multilabel", False),
+            len(header["classes"]),
+            header["n_features"],
+            pool=header["pool"],
+            multilabel=header.get("multilabel", False),
             # networks saved before the choice existed were trained on ratios
-            features=checkpoint.get("features", "ratio"),
+            features=header.get("features", "ratio"),
         )
         model.load_state_dict(state_dict)
         model.eval()
         return model
 
+    members = [build(state) for state in states]
+    model = Ensemble(members) if header.get("ensemble") else members[0]
+    thresholds = header.get("thresholds")
+    model.thresholds = None if thresholds is None else np.asarray(thresholds, float)
+    return model, list(header["classes"])
+
+
+def bundled_models() -> list[str]:
+    """The names of the networks shipped with the package."""
+    return sorted(p.stem for p in MODELS_DIR.glob("*.safetensors"))
+
+
+def _resolve(path: str | Path) -> Path:
+    """A model file, or the shipped network a bare name (no folder, no suffix) names."""
+    candidate = Path(path)
+    if candidate.exists():
+        return candidate
+    if candidate.suffix or len(candidate.parts) > 1:
+        raise FileNotFoundError(f"No model file {str(path)!r}.")
+    bundled = MODELS_DIR / f"{candidate.name}.safetensors"
+    if bundled.is_file():
+        return bundled
+    shipped = ", ".join(bundled_models()) or "none in this version"
+    raise FileNotFoundError(
+        f"No model file {str(path)!r}, and no network of that name is shipped "
+        f"with the package (shipped: {shipped})."
+    )
+
+
+def _read_safetensors(path: Path) -> tuple[dict, list[dict]]:
+    """The header and the members' weights of a ``.safetensors`` model."""
+    from safetensors import safe_open
+
+    with safe_open(str(path), framework="pt") as handle:
+        stored = (handle.metadata() or {}).get("nrti_analysis")
+        if stored is None:
+            raise ValueError(f"{path} is not a network saved by nrti_analysis.")
+        header = json.loads(stored)
+        if header.get("format", 0) > MODEL_FORMAT:
+            raise ValueError(
+                f"{path} was saved by a newer nrti_analysis (format "
+                f"{header['format']}); update the package to read it."
+            )
+        states = [{} for _ in range(header["members"])]
+        for key in handle.keys():  # noqa: SIM118 - a safe_open handle, not a dict
+            member, name = key.split(".", 1)
+            states[int(member.removeprefix("member"))][name] = handle.get_tensor(key)
+    return header, states
+
+
+def _read_legacy(path: Path) -> tuple[dict, list[dict]]:
+    """The header and the members' weights of an old PyTorch checkpoint."""
+    import torch
+
+    checkpoint = torch.load(path, weights_only=True, map_location="cpu")
     if "members" in checkpoint:
-        model = Ensemble([build(state) for state in checkpoint["members"]])
+        states = list(checkpoint["members"])
+        checkpoint["ensemble"] = True
     else:
-        model = build(checkpoint["state_dict"])
-    return model, list(checkpoint["classes"])
+        states = [checkpoint["state_dict"]]
+    return checkpoint, states
 
 
 def member_probabilities(model, spectra: np.ndarray) -> np.ndarray:

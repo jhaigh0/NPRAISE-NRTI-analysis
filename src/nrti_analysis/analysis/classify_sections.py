@@ -33,7 +33,7 @@ Example::
     pixi run python -m nrti_analysis.analysis.segmentation \\
         --sample sample.nxs --empty empty.nxs --output regions.npz
     pixi run -e ml nrti-classify \\
-        --segmentation regions.npz --cnn-model cnn.pt --fit
+        --segmentation regions.npz --cnn-model cnn.safetensors --fit
 """
 
 from __future__ import annotations
@@ -286,7 +286,7 @@ def classify_sections(
     model,
     classes: Sequence[str],
     top: int = 3,
-    threshold: float = 0.5,
+    threshold: float | Sequence[float] | None = None,
     layers: bool = True,
     layer_sigma: float = 5.0,
     energy_scale: float = 1.0,
@@ -310,7 +310,8 @@ def classify_sections(
         classes: The names of its classes.
         top: How many of the most likely elements to report.
         threshold: The probability above which a multi-label network
-            calls an element present.
+            calls an element present: one value or one per class. By default
+            the thresholds saved with the network, or 0.5.
         layers: Whether to look for layers.
         layer_sigma: The depth of dip, in sigma, a layer must have.
         energy_scale: The recorded energy divided by the true one.
@@ -342,6 +343,10 @@ def classify_sections(
             errors = rescale(errors, centres, energy_scale)
 
     records = section_records(data)
+    if threshold is None:
+        threshold = getattr(model, "thresholds", None)
+        if threshold is None:
+            threshold = 0.5
 
     wanted = [r for r in range(len(spectra)) if not open_beam[r]]
     if wanted:
@@ -470,7 +475,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="cnn_model",
         type=Path,
         default=None,
-        help="Classify with this network from scripts/train_cnn.py.",
+        help="Classify with this network from scripts/train_cnn.py, or 'default' "
+        "for the one shipped with the package.",
     )
     parser.add_argument(
         "--fit",
@@ -485,8 +491,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--threshold",
         type=float,
-        default=0.5,
-        help="The probability above which a multi-label network calls an element present.",
+        default=None,
+        help="The probability above which a multi-label network calls an element "
+        "present (default: the thresholds saved with the network, or 0.5).",
     )
     parser.add_argument(
         "--no-layers",

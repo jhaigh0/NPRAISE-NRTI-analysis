@@ -40,6 +40,7 @@ endf = { git = "https://github.com/paulromano/endf-python.git" }
 # the matching CUDA runtime.
 [feature.ml.dependencies]
 pytorch-cpu = ">=2.9.0,<3"
+safetensors = ">=0.8.0,<0.9"
 
 [environments]
 default = { features = [], solve-group = "default" }
