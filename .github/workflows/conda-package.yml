@@ -1,0 +1,150 @@
+# Test, build and upload the nrti-analysis conda package.
+#
+# - Every push to main and every pull request runs the tests and builds the
+#   package, and checks that the built package installs and runs in a fresh
+#   environment. The .conda file is kept as an artifact of the run.
+# - A tag vX.Y.Z uploads that package to the main label of the mantid channel
+#   on anaconda.org (so `conda install -c mantid nrti-analysis` finds it).
+#   The tag must match the version in pixi.toml and __init__.py.
+# - Running the workflow by hand (Actions > conda package > Run workflow)
+#   with a label uploads to that label instead, e.g. `dev`, which is
+#   installed with `-c mantid/label/dev`.
+#
+# The upload needs an anaconda.org API token of an account that may upload
+# to the mantid organisation, stored as the repository secret
+# ANACONDA_API_KEY (Settings > Secrets and variables > Actions).
+
+name: conda package
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: "anaconda.org label to upload to (leave empty to only build)"
+        required: false
+        default: ""
+
+env:
+  PIXI_VERSION: v0.84.2
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          cache: true
+
+      # The tests look for the ENDF database beside the repository (the
+      # upward search of find_database_root) and skip without it. It is
+      # 1.2 GB unpacked and does not change, so it is cached.
+      - name: Locate the ENDF database
+        run: echo "ENDF_DIR=$(dirname "$GITHUB_WORKSPACE")/ENDF-B-VIII.0" >> "$GITHUB_ENV"
+
+      - uses: actions/cache@v6
+        with:
+          path: ${{ env.ENDF_DIR }}
+          key: endf-b-viii.0-neutrons
+
+      # The cross-sections worked out from it are cached too; they depend
+      # on the code that makes them.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/nrti-analysis
+          key: nrti-cache-${{ hashFiles('src/nrti_analysis/endf_data/*.py') }}
+          restore-keys: nrti-cache-
+
+      - name: Download the ENDF database (when not cached)
+        run: pixi run nrti-download-endf --destination "$ENDF_DIR"
+
+      - name: Run the tests
+        run: pixi run python -m unittest discover -s tests
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          run-install: false
+
+      - name: Build the package
+        run: pixi publish --path . --to "$RUNNER_TEMP/channel"
+
+      # Install it from that channel into an empty workspace, away from the
+      # repository, and check that it imports and its commands run.
+      - name: Check the package installs and runs
+        run: |
+          mkdir "$RUNNER_TEMP/install-check"
+          cd "$RUNNER_TEMP/install-check"
+          cat > pixi.toml <<EOF
+          [workspace]
+          name = "install-check"
+          channels = ["file://$RUNNER_TEMP/channel", "conda-forge", "mantid"]
+          platforms = ["linux-64"]
+
+          [dependencies]
+          nrti-analysis = "*"
+          EOF
+          pixi run python -c "
+          import nrti_analysis
+          from nrti_analysis import NRTIAnalysis
+          from nrti_analysis.analysis.candidates import visible_elements
+          assert 'site-packages' in nrti_analysis.__file__, nrti_analysis.__file__
+          print(nrti_analysis.__file__, nrti_analysis.__version__)
+          print(len(visible_elements(1.0, 500.0)), 'candidates between 1 and 500 eV')
+          "
+          pixi run nrti-classify --help > /dev/null
+          pixi run nrti-segment --help > /dev/null
+          pixi run nrti-download-endf --help > /dev/null
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: conda-package
+          path: ${{ runner.temp }}/channel/noarch/*.conda
+          if-no-files-found: error
+
+  upload:
+    needs: [test, build]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.label != '')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: prefix-dev/setup-pixi@v0.11.3
+        with:
+          pixi-version: ${{ env.PIXI_VERSION }}
+          run-install: false
+
+      - name: Choose the label
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/v}"
+            version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/nrti_analysis/__init__.py)
+            if [[ "$tag" != "$version" ]]; then
+              echo "The tag v$tag does not match the package version $version." >&2
+              exit 1
+            fi
+            echo "LABEL=main" >> "$GITHUB_ENV"
+          else
+            echo "LABEL=${{ inputs.label }}" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: conda-package
+          path: dist
+
+      - name: Upload to anaconda.org
+        env:
+          ANACONDA_API_KEY: ${{ secrets.ANACONDA_API_KEY }}
+        run: pixi upload anaconda --owner mantid --channel "$LABEL" dist/*.conda
