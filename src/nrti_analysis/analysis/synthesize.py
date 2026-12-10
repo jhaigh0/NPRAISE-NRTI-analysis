@@ -169,7 +169,9 @@ class SynthesisConfig:
         temperature: The temperature of the sample, in kelvin, for the
             Doppler broadening.
         refinement: How many times finer than the measurement grid the
-            cross-sections are evaluated.
+            cross-sections are evaluated, or None (the default) for the
+            fixed fine grid of
+            :func:`~nrti_analysis.endf_data.templates.fine_grid`.
         doppler: Whether to apply the Doppler broadening of the sample.
         energy_shift: The largest error of the energy scale, as a
             fraction. Each spectrum is shifted by a fraction drawn
@@ -212,7 +214,7 @@ class SynthesisConfig:
     rebin_width: float = DEFAULT_REBIN_WIDTH
     moderator_pulse: float = DEFAULT_MODERATOR_PULSE
     temperature: float = DEFAULT_SAMPLE_TEMPERATURE
-    refinement: int = 60
+    refinement: int | None = None
     doppler: bool = True
     correction_window: int | None = None
     energy_shift: float = DEFAULT_ENERGY_SHIFT
@@ -276,7 +278,7 @@ class SynthesisConfig:
                 "The wave amplitude must be in [0, 1), but it is "
                 f"{self.wave_amplitude}."
             )
-        if self.refinement < 1:
+        if self.refinement is not None and self.refinement < 1:
             raise ValueError(
                 f"The refinement must be at least one, but it is {self.refinement}."
             )
@@ -479,6 +481,51 @@ class SyntheticGenerator:
         templates = build_fine_templates(wanted, centres, refinement=config.refinement)
         shape = None if flux is None else load_flux(flux, centres)
         return cls(config, templates, brightness, centres, edges, measured, shape)
+
+    @classmethod
+    def from_grid(
+        cls,
+        edges: np.ndarray,
+        symbols: Sequence[str],
+        *,
+        config: SynthesisConfig | None = None,
+        flux: str | Path | None = DEFAULT_FLUX_PATH,
+    ) -> SyntheticGenerator:
+        """Build a generator on a measurement's own energy bins, from ENDF alone.
+
+        Unlike :meth:`from_dictionary`, nothing measured is used: the
+        templates are the ENDF cross-sections with the Doppler broadening
+        and the instrument resolution. The width of the bins is part of the
+        resolution, so unless ``config`` is given, its ``rebin_width`` is
+        the median relative width of the bins.
+
+        Args:
+            edges: The edges of the measurement bins, in meV.
+            symbols: The elements to make templates for.
+            config: How the spectra are made.
+            flux: The empty-beam run that gives the shape of the flux, as in
+                :meth:`from_dictionary`.
+
+        Returns:
+            The generator. Every element has a brightness of 1, which only
+            matters for making noisy spectra.
+        """
+        edges = np.asarray(edges, dtype=float)
+        if edges.ndim != 1 or edges.size < 3 or np.any(np.diff(edges) <= 0.0):
+            raise ValueError("The bin edges must be increasing, with at least 2 bins.")
+        if config is None:
+            config = SynthesisConfig(
+                rebin_width=float(np.median(np.diff(np.log(edges))))
+            )
+        config.validate()
+        centres = np.sqrt(edges[:-1] * edges[1:]) / 1000.0
+        symbols = list(dict.fromkeys(symbols))
+        if not symbols:
+            raise ValueError("No elements to make templates for.")
+        templates = build_fine_templates(symbols, centres, refinement=config.refinement)
+        shape = None if flux is None else load_flux(flux, centres)
+        brightness = dict.fromkeys(symbols, 1.0)
+        return cls(config, templates, brightness, centres, edges, {}, shape)
 
     # ------------------------------------------------------------------
     # the physics

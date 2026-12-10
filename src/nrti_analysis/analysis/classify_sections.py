@@ -51,7 +51,7 @@ from nrti_analysis.analysis.element_search import search_sections
 from nrti_analysis.analysis.energy_calibration import (
     ALL_CANDIDATES,
     DEFAULT_USED_FLIGHT_PATH,
-    candidate_templates,
+    GridTemplates,
     rescale,
     segmentation_scale,
 )
@@ -527,12 +527,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=DEFAULT_USED_FLIGHT_PATH,
         help="The flight path the runs were converted to energy with, in metres.",
     )
-    parser.add_argument(
-        "--dictionary",
-        type=Path,
-        default=Path("dictionary_all_elements.npz"),
-        help="The dictionary the candidates for --calibrate and --fit come from.",
-    )
     args = parser.parse_args(argv)
     if args.cnn_model is None and not args.fit:
         parser.error("give --cnn-model, --fit, or both")
@@ -551,22 +545,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         print(f"the CNN's classes: {', '.join(classes)}")
 
-    templates = None
-    if args.calibrate or args.fit:
-        # every element with resonances in range, not just the network's
-        # classes: an element the network does not know would otherwise
-        # be lined up with one it does, at an absurd scale
-        candidates = list(dict.fromkeys(list(ALL_CANDIDATES) + list(classes)))
-        try:
-            templates, _ = candidate_templates(args.dictionary, candidates)
-        except (OSError, KeyError, ValueError) as exc:
-            print(f"Error: could not build the candidates: {exc}", file=sys.stderr)
-            return 2
+    # every element with resonances in range, not just the network's
+    # classes: an element the network does not know would otherwise be
+    # lined up with one it does, at an absurd scale
+    templates_of = GridTemplates(
+        list(dict.fromkeys(list(ALL_CANDIDATES) + list(classes)))
+    )
 
     results = {}
     scales = {}
     for index, path in enumerate(args.segmentation):
         scale = 1.0
+        templates = None
+        if args.calibrate or args.fit:
+            try:
+                templates, _ = templates_of(load_sections(path)["x_bins"])
+            except (OSError, KeyError, ValueError) as exc:
+                print(f"Error: could not build the templates: {exc}", file=sys.stderr)
+                return 2
         if args.flight_path is not None:
             length = args.flight_path[0 if len(args.flight_path) == 1 else index]
             scale = (args.used_flight_path / length) ** 2

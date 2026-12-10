@@ -76,7 +76,7 @@ from nrti_analysis.analysis.energy_calibration import (
     ALL_CANDIDATES,
     DEFAULT_FLIGHT_PATH_RANGE,
     DEFAULT_USED_FLIGHT_PATH,
-    candidate_templates,
+    GridTemplates,
     estimate_scale,
     flight_path,
     rescale,
@@ -406,9 +406,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--segmentation", required=True, nargs="+", type=Path)
     parser.add_argument(
-        "--dictionary", type=Path, default=Path("dictionary_all_elements.npz")
-    )
-    parser.add_argument(
         "--candidates",
         nargs="+",
         default=list(ALL_CANDIDATES),
@@ -445,18 +442,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         parser.error("give one --flight-path, or one per segmentation file")
 
-    try:
-        templates, _generator = candidate_templates(args.dictionary, args.candidates)
-    except (OSError, KeyError, ValueError) as exc:
-        print(f"Error: could not build the candidates: {exc}", file=sys.stderr)
-        return 2
-    print(f"{len(templates)} templates of {len(args.candidates)} candidates")
+    templates_of = GridTemplates(args.candidates)
     trial_scales = scales_for(DEFAULT_FLIGHT_PATH_RANGE, args.used_flight_path)
 
     results = {}
     for index, path in enumerate(args.segmentation):
         scale = 1.0
         try:
+            with np.load(path) as data:
+                templates, _generator = templates_of(data["x_bins"])
             if args.flight_path is not None:
                 length = args.flight_path[0 if len(args.flight_path) == 1 else index]
                 scale = (args.used_flight_path / length) ** 2

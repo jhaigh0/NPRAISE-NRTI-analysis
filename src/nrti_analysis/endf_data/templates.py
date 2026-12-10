@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +38,8 @@ from .resonance import total_cross_section
 from .rmatrix import rmatrix_total_cross_section
 
 __all__ = [
+    "FINE_LOG_STEP",
+    "FINE_RANGE",
     "ElementTemplate",
     "IsotopeTemplate",
     "TemplateSet",
@@ -46,6 +48,7 @@ __all__ = [
     "build_isotope_templates",
     "build_templates",
     "element_isotopes",
+    "fine_grid",
     "isotope_name",
     "isotopic_abundances",
     "natural_cross_section",
@@ -391,11 +394,40 @@ def build_templates(
     return TemplateSet(templates=templates, energies=energies)
 
 
+# The fixed fine grid the cross-sections are evaluated on: the energies
+# exp(k * FINE_LOG_STEP) eV for whole numbers k. A step of 0.008 % resolves
+# the narrowest resonances that matter (see build_fine_templates), and
+# because the grid does not depend on the measurement, the cross-sections
+# are worked out (and cached) once, whatever the binning of a run.
+FINE_LOG_STEP = 8.0e-5
+# The range the fixed grid is worked out over, in eV: the nGEM range of 1
+# to 500 eV with room for the broadening at either end. A run outside it
+# gets a wider grid of the same step.
+FINE_RANGE = (0.5, 1000.0)
+# How far beyond a run's energies the templates reach, relative, so that
+# the broadening of a dip just outside the run is not cut off.
+FINE_MARGIN = 0.1
+
+
+def fine_grid(low: float, high: float, step: float = FINE_LOG_STEP) -> np.ndarray:
+    """The points of the fixed fine grid from ``low`` to ``high`` eV.
+
+    Returns:
+        ``exp(k * step)`` for every whole number ``k`` with the point in
+        the range, and one more point at either end.
+    """
+    if not 0.0 < low < high:
+        raise ValueError("The range must be positive and increasing.")
+    first = int(np.floor(np.log(low) / step))
+    last = int(np.ceil(np.log(high) / step))
+    return np.exp(np.arange(first, last + 1) * step)
+
+
 def build_fine_templates(
     symbols: list[str] | tuple[str, ...],
     energies: np.ndarray,
     *,
-    refinement: int = 60,
+    refinement: int | None = None,
     database: LocalENDFDatabase | None = None,
     cache_dir: str | Path | None = None,
     use_cache: bool = True,
@@ -409,10 +441,16 @@ def build_fine_templates(
     are seen when it is evaluated on the measurement grid, and the niobium
     resonance at 378 eV is worse still, losing a factor of nine.
 
-    This function evaluates the cross-sections on a grid that is
-    ``refinement`` times finer, so that the peak of every resonance is
-    resolved. The result is then sampled back onto the requested grid by
-    the caller, after any broadening has been applied.
+    This function evaluates the cross-sections on a fine grid, so that the
+    peak of every resonance is resolved. The result is then sampled back
+    onto the requested grid by the caller, after any broadening has been
+    applied.
+
+    By default the fine grid is the fixed one of :func:`fine_grid`, worked
+    out once over :data:`FINE_RANGE` and cached, and the templates are the
+    part of it that covers ``energies`` (with a margin of
+    :data:`FINE_MARGIN`). So the binning of the measurement only decides
+    which part is used, and a new binning costs nothing to build.
 
     Parameters
     ----------
@@ -421,8 +459,11 @@ def build_fine_templates(
     energies : numpy.ndarray
         The energies in eV of the measurement grid. The templates are
         returned on a finer grid that spans the same range.
-    refinement : int
-        How many times finer the evaluation grid should be.
+    refinement : int, optional
+        Evaluate on a grid this many times finer than ``energies`` and
+        spanning the same range instead of on the fixed grid (as was done
+        before the fixed grid existed). Such a grid is cached only for
+        this measurement grid.
     database : LocalENDFDatabase, optional
         The database to read from.
     cache_dir : str or pathlib.Path, optional
@@ -438,23 +479,50 @@ def build_fine_templates(
     energies = np.asarray(energies, dtype=float)
     if energies.size < 2:
         raise ValueError("At least two energies are needed.")
-    if refinement < 1:
-        raise ValueError("The refinement factor must be at least one.")
+    if refinement is not None:
+        if refinement < 1:
+            raise ValueError("The refinement factor must be at least one.")
+        fine = np.logspace(
+            np.log10(energies[0]),
+            np.log10(energies[-1]),
+            energies.size * refinement,
+        )
+        templates = build_templates(
+            symbols,
+            fine,
+            database=database,
+            cache_dir=cache_dir,
+            use_cache=use_cache,
+        )
+        templates.measurement_energies = energies
+        return templates
 
-    fine = np.logspace(
-        np.log10(energies[0]),
-        np.log10(energies[-1]),
-        energies.size * refinement,
+    low = float(energies.min()) / (1.0 + FINE_MARGIN)
+    high = float(energies.max()) * (1.0 + FINE_MARGIN)
+    full = fine_grid(min(low, FINE_RANGE[0]), max(high, FINE_RANGE[1]))
+    built = build_templates(
+        symbols, full, database=database, cache_dir=cache_dir, use_cache=use_cache
     )
-    templates = build_templates(
-        symbols,
-        fine,
-        database=database,
-        cache_dir=cache_dir,
-        use_cache=use_cache,
+    keep = slice(
+        max(int(np.searchsorted(full, low)) - 1, 0),
+        int(np.searchsorted(full, high, side="right")) + 1,
     )
-    templates.measurement_energies = energies
-    return templates
+    fine = full[keep]
+    templates = {
+        symbol: replace(
+            template,
+            energies=fine,
+            cross_section=template.cross_section[keep],
+            resonance_energies=template.resonance_energies[
+                (template.resonance_energies >= fine[0])
+                & (template.resonance_energies <= fine[-1])
+            ],
+        )
+        for symbol, template in built.templates.items()
+    }
+    return TemplateSet(
+        templates=templates, energies=fine, measurement_energies=energies
+    )
 
 
 def isotope_name(symbol: str, mass: int) -> str:

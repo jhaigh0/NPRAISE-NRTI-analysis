@@ -385,23 +385,41 @@ def element_templates(generator, symbols: Sequence[str], n_densities: int = 4) -
 
 
 def candidate_templates(
-    dictionary: str | Path, candidates: Sequence[str] = ALL_CANDIDATES
+    x_bins: np.ndarray, candidates: Sequence[str] = ALL_CANDIDATES
 ) -> tuple[dict, object]:
-    """The templates of the candidates, from a dictionary and the ENDF database.
+    """The templates of the candidates on a run's energy bins, from ENDF alone.
 
-    Elements that have no measured standard in the dictionary are added
-    from ENDF alone; only their transmission is needed here.
+    Args:
+        x_bins: The edges of the run's energy bins, in meV.
+        candidates: The elements to make templates for.
 
     Returns:
         The templates, and the generator they came from.
     """
     from nrti_analysis.analysis.synthesize import SyntheticGenerator
 
-    generator = SyntheticGenerator.from_dictionary(dictionary)
-    missing = [c for c in candidates if c not in generator.brightness]
-    if missing:
-        generator = SyntheticGenerator.from_dictionary(dictionary, unmeasured=missing)
+    generator = SyntheticGenerator.from_grid(x_bins, candidates)
     return element_templates(generator, list(candidates)), generator
+
+
+class GridTemplates:
+    """The candidate templates of each energy grid, built once per grid.
+
+    Runs binned the same way share their templates, so a command given
+    several segmentations builds them only once.
+    """
+
+    def __init__(self, candidates: Sequence[str] = ALL_CANDIDATES):
+        self.candidates = list(candidates)
+        self._built: dict[bytes, tuple[dict, object]] = {}
+
+    def __call__(self, x_bins: np.ndarray) -> tuple[dict, object]:
+        """The templates and the generator of the grid ``x_bins`` (meV edges)."""
+        edges = np.ascontiguousarray(x_bins, dtype=float)
+        key = edges.tobytes()
+        if key not in self._built:
+            self._built[key] = candidate_templates(edges, self.candidates)
+        return self._built[key]
 
 
 def segmentation_scale(
@@ -454,9 +472,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--segmentation", required=True, nargs="+", type=Path)
     parser.add_argument(
-        "--dictionary", type=Path, default=Path("dictionary_all_elements.npz")
-    )
-    parser.add_argument(
         "--candidates",
         nargs="+",
         default=list(ALL_CANDIDATES),
@@ -479,13 +494,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    try:
-        templates, generator = candidate_templates(args.dictionary, args.candidates)
-    except (OSError, KeyError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 2
     scales = scales_for(tuple(args.flight_path_range), args.used_flight_path)
-    print(f"{len(templates)} templates of {len(args.candidates)} candidates")
+    templates_of = GridTemplates(args.candidates)
 
     for path in args.segmentation:
         with np.load(path) as data:
@@ -493,10 +503,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             errors = np.asarray(data["spectra_uncertainties"], dtype=float)
             open_beam = np.asarray(data["open_beam"], dtype=bool)
             edges = np.asarray(data["x_bins"], dtype=float)
-        centres = np.sqrt(edges[1:] * edges[:-1])
-        if centres.size != generator.centres.size:
-            print(f"Error: {path} is not on the generator's grid.", file=sys.stderr)
-            return 1
+        try:
+            templates, generator = templates_of(edges)
+        except (OSError, KeyError, ValueError) as exc:
+            print(f"Error: could not build the templates: {exc}", file=sys.stderr)
+            return 2
         try:
             estimate = estimate_scale(
                 spectra,

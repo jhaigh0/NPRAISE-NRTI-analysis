@@ -60,10 +60,13 @@ result.save_json("result.json")
 
 - A run already divided by its empty run is given as `normalised=` instead
   of `sample=` and `empty=`.
-- Only the segmentation always runs. Calibration and the fit need
-  `dictionary_all_elements.npz` (the `dictionary=` setting) and the ENDF
-  database, which is downloaded the first time it is needed (see
-  [Locating the database](#locating-the-database)).
+- Only the segmentation always runs. Calibration and the fit use the ENDF
+  database alone, which is downloaded the first time it is needed (see
+  [Locating the database](#locating-the-database)). Their templates are
+  made on the run's own energy bins, so any binning works: the
+  cross-sections are worked out once on a fixed fine grid (a few minutes,
+  the first time ever) and only the instrument resolution is applied for
+  each binning (under a minute).
 - `cnn_model` is a `.safetensors` file from `scripts/train_cnn.py`, or
   `"default"` for the network shipped with the package (none is shipped
   yet; see `src/nrti_analysis/models/`).

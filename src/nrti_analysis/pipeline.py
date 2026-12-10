@@ -46,8 +46,8 @@ workspaces in Mantid (e.g. in Workbench). A run that is already divided by
 its empty run is given as ``normalised=`` instead.
 
 The CNN needs PyTorch (the ``ml`` pixi environment). Calibration and the fit
-need the dictionary that the ENDF templates are built from, and the local
-ENDF database.
+use the ENDF database alone (downloaded on first use), with templates made on
+the run's own energy bins.
 """
 
 from __future__ import annotations
@@ -153,8 +153,6 @@ class NRTIAnalysis:
             energy with.
         flight_path_range: The plausible true flight paths (m) searched
             by ``calibrate``.
-        dictionary: The dictionary the ENDF templates are built from
-            (for ``calibrate`` and ``fit``).
         candidates: The elements whose templates are used. By default
             every element with a resonance between 1 and 500 eV (and, for
             ``calibrate``, the CNN's classes).
@@ -235,7 +233,6 @@ class NRTIAnalysis:
     flight_path: float | None = None
     used_flight_path: float = DEFAULT_USED_FLIGHT_PATH
     flight_path_range: tuple[float, float] = DEFAULT_FLIGHT_PATH_RANGE
-    dictionary: str | Path = "dictionary_all_elements.npz"
     candidates: Sequence[str] | None = None
 
     # CNN
@@ -412,7 +409,7 @@ class NRTIAnalysis:
             A copy of ``result`` with the energy scale, the flight path and
             the scale estimate set.
         """
-        templates = self._templates(with_cnn_classes=True)
+        templates = self._templates(result.x_bins, with_cnn_classes=True)
         self._say("finding the energy scale")
         estimate = segmentation_scale(
             result.arrays(),
@@ -478,7 +475,7 @@ class NRTIAnalysis:
             (``"fit"``, or ``"fit_error"`` if it failed). Any answers of the
             CNN in ``result`` are kept.
         """
-        templates = self._templates(with_cnn_classes=False)
+        templates = self._templates(result.x_bins, with_cnn_classes=False)
         self._say("fitting the sections")
         found = search_sections(
             result.arrays(),
@@ -515,8 +512,8 @@ class NRTIAnalysis:
             self._cache[key] = load_model(self.cnn_model)
         return self._cache[key]
 
-    def _templates(self, *, with_cnn_classes: bool) -> dict:
-        """The ENDF templates of the candidate elements, built once.
+    def _templates(self, x_bins: np.ndarray, *, with_cnn_classes: bool) -> dict:
+        """The ENDF templates of the candidate elements on a grid, built once.
 
         The calibration adds the CNN's classes to the candidates, so that a
         class without a resonance in range is not lined up with another
@@ -530,10 +527,11 @@ class NRTIAnalysis:
             if with_cnn_classes and self.cnn_model is not None:
                 classes = self._model()[1]
                 candidates = list(dict.fromkeys(candidates + list(classes)))
-        key = ("templates", str(self.dictionary), tuple(candidates))
+        edges = np.ascontiguousarray(x_bins, dtype=float)
+        key = ("templates", edges.tobytes(), tuple(candidates))
         if key not in self._cache:
             self._say(f"building the ENDF templates of {len(candidates)} elements")
-            self._cache[key], _ = candidate_templates(self.dictionary, candidates)
+            self._cache[key], _ = candidate_templates(edges, candidates)
         return self._cache[key]
 
     def _threshold(self):
