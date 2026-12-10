@@ -180,7 +180,8 @@ class NRTIAnalysis:
             greedy fit of the ENDF templates.
         fit_sigma: The significance, in sigma, an element must add.
         fit_max_elements: The most elements the fit adds to a section.
-        fit_energy_range: The energies fitted, in eV.
+        fit_energy_range: The energies fitted, in eV. By default the
+            whole of the run.
         fit_min_transmission: Bins darker than this are left out of the fit.
         fit_mismatch_chi2: The reduced chi-squared above which a fit counts as
             poor, for the tentative flag.
@@ -247,7 +248,7 @@ class NRTIAnalysis:
     fit: bool = False
     fit_sigma: float = DEFAULT_SIGMA
     fit_max_elements: int = DEFAULT_MAX_ELEMENTS
-    fit_energy_range: tuple[float, float] = DEFAULT_ENERGY_RANGE
+    fit_energy_range: tuple[float, float] | None = DEFAULT_ENERGY_RANGE
     fit_min_transmission: float = DEFAULT_MIN_TRANSMISSION
     fit_mismatch_chi2: float = DEFAULT_MISMATCH_CHI2
     fit_tentative_fraction: float = DEFAULT_TENTATIVE_FRACTION
@@ -482,7 +483,9 @@ class NRTIAnalysis:
             result.arrays(),
             templates,
             energy_scale=result.energy_scale,
-            energy_range=tuple(self.fit_energy_range),
+            energy_range=(
+                None if self.fit_energy_range is None else tuple(self.fit_energy_range)
+            ),
             min_transmission=self.fit_min_transmission,
             sigma=self.fit_sigma,
             max_elements=self.fit_max_elements,

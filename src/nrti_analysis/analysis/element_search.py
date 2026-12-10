@@ -82,8 +82,8 @@ from nrti_analysis.analysis.energy_calibration import (
     scales_for,
 )
 
-# The energy range searched, in eV: the range of the nGEM measurements.
-DEFAULT_ENERGY_RANGE = (1.0, 500.0)
+# The energy range searched, in eV, or None for the whole of the run.
+DEFAULT_ENERGY_RANGE = None
 
 # Bins darker than this are left out: ln T of a black dip is only noise.
 DEFAULT_MIN_TRANSMISSION = 0.003
@@ -192,7 +192,7 @@ def search_elements(
     centres: np.ndarray,
     templates: Mapping[str, np.ndarray],
     *,
-    energy_range: tuple[float, float] = DEFAULT_ENERGY_RANGE,
+    energy_range: tuple[float, float] | None = DEFAULT_ENERGY_RANGE,
     min_transmission: float = DEFAULT_MIN_TRANSMISSION,
     sigma: float = DEFAULT_SIGMA,
     max_elements: int = DEFAULT_MAX_ELEMENTS,
@@ -211,7 +211,7 @@ def search_elements(
             gives); the symbol is the part before ``@``. Several keys of
             one element are alternative thicknesses, and at most one of
             them is used.
-        energy_range: The energies fitted, in eV.
+        energy_range: The energies fitted, in eV, or None for every bin.
         min_transmission: Bins below this are left out.
         sigma: The significance an element must add.
         max_elements: The most elements to add.
@@ -255,9 +255,9 @@ def search_elements(
             & np.isfinite(uncertainty)
             & (uncertainty > 0)
             & (transmission > min_transmission)
-            & (centres >= energy_range[0])
-            & (centres <= energy_range[1])
         )
+        if energy_range is not None:
+            used &= (centres >= energy_range[0]) & (centres <= energy_range[1])
     baseline = baseline_columns(centres[used])
     if used.sum() <= baseline.shape[1] + max_elements + 1:
         raise ValueError(f"Only {int(used.sum())} bins are usable, too few to search.")
