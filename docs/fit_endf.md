@@ -1,6 +1,6 @@
 # How `fit_endf` works
 
-A summary of [`data_manipulation/fit_endf.py`](../data_manipulation/fit_endf.py):
+A summary of [`src/nrti_analysis/analysis/fit_endf.py`](../src/nrti_analysis/analysis/fit_endf.py):
 what it fits, how, and why it is built the way it is.
 
 ---
@@ -135,7 +135,7 @@ on the fine grid but only **51.0 barns** when it is evaluated on the
 measurement grid, and the niobium resonance at 378 eV loses a factor of
 2.3 (2147 barns down to 924).
 
-Templates are cached on disk under `endf_database_util/.cache/templates/`,
+Templates are cached on disk in the user's cache folder (`nrti_analysis.paths.cache_dir`),
 keyed by element, isotopes and energy grid.
 
 ### Step 2 — Convert the profile to a transmission
@@ -210,7 +210,7 @@ The Doppler term needs the temperature of the sample. It is taken from the
 not give one. It can be overridden on the command line with
 `--temperature`, and switched off entirely with `--no-doppler`.
 
-The measurement was made by `calibrate_resolution.py`, from the `Gold_Id`
+The measurement was made by `scripts/calibrate_resolution.py`, from the `Gold_Id`
 run and the empty-beam run before it. The probe is the 60.2914 eV
 resonance of gold-197, because it is both strong and sharp; the 4.900 eV
 resonance, which is far stronger, is useless, because it is 2.8 % wide
@@ -257,7 +257,7 @@ The broadened templates depend on only a few things: the templates
 themselves, the measurement grid, the refinement of the fine grid, the
 broadening option, the geometry of the instrument and the sample
 temperature. None of those change within a fit, so the result can be kept
-and reused (`data_manipulation/broadening_cache.py`).
+and reused (`src/nrti_analysis/analysis/broadening_cache.py`).
 
 **What is cached is the sampled design matrix, not the fine grid.** The
 fine grid holds 74 760 points for each template, which is 35.9 MB for
@@ -494,7 +494,7 @@ different ways to express a composition and they are not the same thing.
 ## 8. Command line
 
 ````bash
-python -m data_manipulation.fit_endf \
+python -m nrti_analysis.analysis.fit_endf \
     --workspace "path/to/Havar_5foils_div_Empty_normMonitor_selection.nxs=Havar/Havar_5foils" \
     --elements Co Cr Ni W Mo Mn Fe \
     --output endf_fits.csv
@@ -542,12 +542,12 @@ resonances**. The scan is cached on disk.
 
 ## 9. Checking it against a standard
 
-`verify_standards.py` fits the measured standards and compares the answer
+`scripts/verify_standards.py` fits the measured standards and compares the answer
 with `configs/standards_metadata.yaml`, which says what should be in each
 sample.
 
 ````bash
-python verify_standards.py
+python scripts/verify_standards.py
 ````
 
 This check is what found the degeneracy in §5, and it is worth running after
@@ -576,7 +576,7 @@ any change to the model.
   resonance.
 - **The resolution is measured, not modelled from first principles.** The
   total relative resolution of 0.850 % at 60 eV was calibrated from a gold
-  foil run (`calibrate_resolution.py`), which splits it into 0.265 % from
+  foil run (`scripts/calibrate_resolution.py`), which splits it into 0.265 % from
   the time-of-flight binning, 0.367 % from the moderator pulse, 0.207 %
   from the Doppler broadening of the sample, 0.144 %
   from the analysis grid and 0.674 %

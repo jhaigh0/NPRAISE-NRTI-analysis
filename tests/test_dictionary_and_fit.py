@@ -10,14 +10,14 @@ from pathlib import Path
 
 import numpy as np
 
-from data_manipulation.dictionary import (
+from nrti_analysis.analysis.dictionary import (
     Dictionary,
     DictionaryEntry,
     SelectionSpec,
     build_dictionary_from_files,
     build_dictionary_from_selections,
 )
-from data_manipulation.fit_abundances import fit_spectra, fit_spectrum
+from nrti_analysis.analysis.fit_abundances import fit_spectra, fit_spectrum
 
 N_BINS = 64
 

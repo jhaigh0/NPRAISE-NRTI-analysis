@@ -1,5 +1,148 @@
 # NPRAISE-NRTI-analysis
 
+## Layout
+
+The installable package is `nrti_analysis` (conda/pip name `nrti-analysis`), under `src/`:
+
+| Path | What it holds |
+|---|---|
+| `src/nrti_analysis/loading/` | Loading and normalising the sample and empty runs |
+| `src/nrti_analysis/analysis/` | Segmentation, the dictionary and ENDF fits, synthesis, the CNN model, classification |
+| `src/nrti_analysis/endf_data/` | Reading and reconstructing ENDF cross-sections |
+| `scripts/` | Research and training tools that are not part of the package (`train_cnn.py`, `generate_training_data.py`, ...) |
+
+The pixi environments install the package in editable mode, so the
+`nrti-segment` and `nrti-classify` commands and
+`pixi run python -m nrti_analysis.analysis.<module> ...` work from any
+directory, and `scripts/` can be run directly
+(`pixi run python scripts/train_cnn.py ...`). The tests run with
+`pixi run python -m unittest discover -s tests`.
+
+### Building the conda package
+
+The `[package]` section of `pixi.toml` builds `nrti-analysis` as one
+noarch conda package (about 1 MB) that runs on every platform:
+
+```bash
+pixi publish --path . --target-dir dist          # just the .conda file
+pixi publish --path . --to path/to/local-channel # an indexed channel to install from
+```
+
+It depends on `mantid` (not `mantidworkbench`) and the scientific
+libraries, so install it with the `conda-forge` and `mantid` channels.
+The CNN also needs `pytorch-cpu` (or `pytorch`) and `safetensors`, which
+conda cannot declare as optional, so install them alongside it to use
+`cnn_model=`. The ENDF database is downloaded on first use (see
+"Locating the database"). Change the version in both `pixi.toml` and
+`src/nrti_analysis/__init__.py`.
+
+## Running the analysis
+
+The analysis of an imaging run has three steps: segment the image into
+sections with distinct spectra, optionally find the run's true flight path,
+and identify the elements of each section with the CNN and/or the ENDF
+element search. Each step is described in detail further down.
+
+### From a script (or Mantid Workbench)
+
+There are two ways of identifying the elements of a section, which do the
+same job independently and can be used on their own or together:
+
+- **the CNN** (`cnn_model=`): a network trained by `scripts/train_cnn.py`.
+  It only knows the elements it was trained on.
+- **the fit** (`fit=True`): a greedy fit of the ENDF cross-section
+  templates of every element that could be seen in the run's energy
+  range. It adds the element that improves the fit most, until none
+  improves it significantly.
+
+The candidate elements of the calibration and the fit follow the run's
+energy range. An element is a candidate when a sample of it up to 0.3
+atoms per barn thick would give the spectrum a shape clearly (5σ) not
+flat, which counts the wings of strong resonances outside the range as
+well as dips inside it (Ti, Cr, Ni and Fe are seen between 1 and 500 eV
+that way). The test is looked up in a table shipped with the package
+(`analysis/visible_cross_sections.npz`) of every element's broadened
+ENDF cross-section from 0.1 eV to 20 keV, so it takes about a second.
+Noble gases and elements without a stable isotope (except Th and U)
+are left out. `scripts/build_visibility_table.py` rebuilds the table.
+`candidates=` (or `--candidates`) gives a list of your own.
+
+`NRTIAnalysis` takes every setting as a keyword and runs the steps in
+memory:
+
+```python
+from nrti_analysis import NRTIAnalysis
+
+result = NRTIAnalysis(
+    sample="sample.nxs",     # a file, a workspace, or a workspace's name
+    empty="empty.nxs",
+    calibrate=True,          # find the true flight path first
+    fit=True,                # identify the elements by the fit
+    cnn_model="cnn.safetensors",      # and/or by the CNN (needs the `ml` environment)
+    pool=3,                  # any segmentation setting, e.g. merge_sigma=5.0
+).run()
+
+print(result.summary())      # the sections and what was found in each
+figure = result.plot()       # the regions, section map, spectra and share maps
+result.save("regions.npz")   # readable by nrti-classify and the other tools
+result.save_json("result.json")
+```
+
+- A run already divided by its empty run is given as `normalised=` instead
+  of `sample=` and `empty=`.
+- Only the segmentation always runs. Calibration and the fit use the ENDF
+  database alone, which is downloaded the first time it is needed (see
+  [Locating the database](#locating-the-database)). Their templates are
+  made on the run's own energy bins, so any binning works: the
+  cross-sections are worked out once on a fixed fine grid (a few minutes,
+  the first time ever) and only the instrument resolution is applied for
+  each binning (under a minute).
+- `cnn_model` is a `.safetensors` file from `scripts/train_cnn.py`, or
+  `"default"` for the network shipped with the package (none is shipped
+  yet; see `src/nrti_analysis/models/`).
+- The settings of each method start with its name: `cnn_threshold`,
+  `cnn_top`, ... and `fit_sigma`, `fit_max_elements`, ...
+- `result.sections` holds a record per section, with the CNN's answer
+  under `"cnn"` and the fit's under `"fit"`. `result.section_map` labels
+  each pixel with its section, `result.spectrum(i)` gives a section's
+  transmission and uncertainty on `result.energies` (eV), and
+  `result.segmentation` holds everything the segmentation found.
+- `help(NRTIAnalysis)` lists every setting.
+
+The steps can also be run one at a time. Each one returns a new result and
+leaves the one it was given as it was, so you can segment once and then try
+each method with different settings:
+
+```python
+analysis = NRTIAnalysis(sample="sample.nxs", empty="empty.nxs", cnn_model="cnn.safetensors")
+
+sections = analysis.segment()                     # segment once
+sections = analysis.calibrate_energy(sections)    # optional
+by_cnn = analysis.classify_cnn(sections)
+by_fit = analysis.classify_fit(sections)
+
+# the fit again with another setting, without segmenting again
+strict = analysis.with_settings(fit_sigma=10.0).classify_fit(sections)
+```
+
+A step uses the settings of the `NRTIAnalysis` it is called on;
+`with_settings` makes a copy that reuses the loaded network and ENDF
+templates, so only the step itself is re-run. To have both answers in one
+result, run one method on the other's result
+(`analysis.classify_fit(by_cnn)`): each keeps the other's answers.
+`calibrate_energy` changes the energy axis, so it clears both: run it
+first.
+
+### From the command line
+
+```bash
+pixi run nrti-segment --sample sample.nxs --empty empty.nxs --output regions.npz --plot regions.png
+pixi run -e ml nrti-classify --segmentation regions.npz --calibrate --cnn-model cnn.safetensors --fit
+```
+
+`nrti-classify` runs the CNN with `--cnn-model`, the fit with `--fit`, or
+both.
+
 ## Accessing data on IDAaaS
 
 To run the loading code on IDAaaS,
@@ -11,7 +154,7 @@ You will have to repeat step 1 with each new IDAaaS instance.
 
 ## Generating training data
 
-`generate_training_data.py` builds training data for the 1D CNN from a YAML
+`scripts/generate_training_data.py` builds training data for the 1D CNN from a YAML
 file listing the workspaces to process. For every workspace it loads the full
 detector workspace and its *selection workspace* (a cropped region holding a
 single isotope or a mix of isotopes), converts the spectra from TOF to energy,
@@ -140,7 +283,7 @@ part's own workspace that lie outside the region.
 ### Usage
 
 ```bash
-python generate_training_data.py \
+python scripts/generate_training_data.py \
     --config configs/example_training_data.yaml \
     --n-sets 10 \
     --n-samples 10 20 50 100 \
@@ -179,11 +322,11 @@ L2 values are used the name ends in `_l2x<n>` instead:
 
 Before a sample can be identified, the image has to be split into the
 areas whose spectra differ: the dark area outside the beam, open beam, and
-each material of the sample. `data_manipulation/segmentation.py` does this
+each material of the sample. `src/nrti_analysis/analysis/segmentation.py` does this
 from a sample run and its empty run, both as raw counts per pixel:
 
 ```bash
-pixi run python -m data_manipulation.segmentation \
+pixi run python -m nrti_analysis.analysis.segmentation \
     --sample Gd_Ta_foils_6_25041_energy.nxs \
     --empty Gd_Ta_foils_6_empty_run_25040_energy.nxs \
     --output gd_ta_regions.npz --plot gd_ta_regions.png
@@ -232,7 +375,7 @@ half the frames of its empty run. The steps are:
    `open_beam`: open beam, or an even absorber such as a holder. Bumps are
    ignored, because open beam next to a foil picks up the neutrons the foil
    scatters at its resonances. These regions have nothing to identify, and
-   `classify_sections.py` skips them.
+   `nrti-classify` skips them.
 7. Every pixel is mapped to the sections at full resolution (see below).
 
 ### Maps that are already normalised
@@ -243,7 +386,7 @@ the files in `Normalised nGEM data/2Dmaps`. `--normalised` segments these
 instead of `--sample` and `--empty`:
 
 ```bash
-pixi run python -m data_manipulation.segmentation \
+pixi run python -m nrti_analysis.analysis.segmentation \
     --normalised "SnPbSb/SnPbSb_3f_1f_normMonitor.nxs" \
     --output snpbsb_regions.npz --plot snpbsb_regions.png
 ```
@@ -349,13 +492,13 @@ sample can be found by fitting it against a dictionary of known spectra.
 Because the mixture of two isotopes is exactly linear in their spectra, this
 recovers the abundance of each known component directly.
 
-`data_manipulation/dictionary.py` builds the dictionary from the generated
-data files, and `data_manipulation/fit_abundances.py` fits spectra against
+`src/nrti_analysis/analysis/dictionary.py` builds the dictionary from the generated
+data files, and `src/nrti_analysis/analysis/fit_abundances.py` fits spectra against
 it.
 
 ```python
-from data_manipulation.dictionary import build_dictionary_from_files
-from data_manipulation.fit_abundances import fit_spectrum
+from nrti_analysis.analysis.dictionary import build_dictionary_from_files
+from nrti_analysis.analysis.fit_abundances import fit_spectrum
 
 dictionary = build_dictionary_from_files(
     ["Ag_Ag_n50_noise0.1_l2x4.npz", "Au_Au_n50_noise0.1_l2x4.npz"]
@@ -375,7 +518,7 @@ response convolved with the detector response and the background.
 From the command line:
 
 ```bash
-python -m data_manipulation.fit_abundances \
+python -m nrti_analysis.analysis.fit_abundances \
     --dictionary dictionary.npz \
     --input Ag_Ag_n50_noise0.1_l2x4.npz \
     --detect-unknown \
@@ -394,7 +537,7 @@ raw `.nxs` selection workspaces, using the same TOF-to-energy conversion and
 rebinning as the training data:
 
 ```bash
-python -m data_manipulation.build_dictionary \
+python -m nrti_analysis.analysis.build_dictionary \
     --config configs/example_dictionary.yaml \
     --output dictionary.npz
 ```
@@ -442,7 +585,7 @@ shape, and in particular the Bragg peaks and absorption dips that tell one
 element from another:
 
 ```bash
-python plot_dictionary.py dictionary.npz --view grid --output dictionary.png
+python scripts/plot_dictionary.py dictionary.npz --view grid --output dictionary.png
 ```
 
 Four views are available:
@@ -471,7 +614,7 @@ Other options are `--entries` to plot only some of the entries,
 For example, to compare the element entries on a common scale:
 
 ```bash
-python plot_dictionary.py dictionary.npz \
+python scripts/plot_dictionary.py dictionary.npz \
     --view overlay --normalise baseline --exclude-background \
     --output elements.png
 ```
@@ -484,30 +627,44 @@ work together:
 
 | Module | Purpose |
 | --- | --- |
-| `endf_database_util/local_endf.py` | Finds the database and parses the MF=2 resonance files |
-| `endf_database_util/resonance.py` | Reconstructs the cross-section (ENDF-102) from the resonance parameters |
-| `endf_database_util/rmatrix.py` | Handles the R-matrix (LRF=7) evaluations, e.g. Cu |
+| `src/nrti_analysis/endf_data/local_endf.py` | Finds the database and parses the MF=2 resonance files |
+| `src/nrti_analysis/endf_data/resonance.py` | Reconstructs the cross-section (ENDF-102) from the resonance parameters |
+| `src/nrti_analysis/endf_data/rmatrix.py` | Handles the R-matrix (LRF=7) evaluations, e.g. Cu |
 
-The `endf` library is already a declared dependency in `pixi.toml`:
-
-````toml
-[pypi-dependencies]
-endf = { git = "https://github.com/paulromano/endf-python.git" }
-````
+The ENDF files are parsed with the [`endf`](https://github.com/paulromano/endf-python)
+library, which is installed from conda-forge (`endf` in `pixi.toml`).
 
 ### Locating the database
 
-`find_database_root()` searches the working directory and its parents for a
-directory containing `neutrons/n-*.endf`, so the usual layout
+Only the `neutrons` sublibrary of ENDF/B-VIII.0 is read. It is not shipped
+with the package; `LocalENDFDatabase()` looks for it in this order:
 
-````text
-../ENDF-B-VIII.0/ENDF-B-VIII.0/neutrons/n-063063.endf
+1. the folder in the `NRTI_ENDF_DIR` environment variable (e.g. a copy
+   shared by everyone on a machine);
+2. the working directory and its parents, so the usual development layout
+   `../ENDF-B-VIII.0/ENDF-B-VIII.0/neutrons/n-063063.endf` is found;
+3. the user's data folder (`%LOCALAPPDATA%\nrti-analysis` on Windows,
+   `~/.local/share/nrti-analysis` on Linux; `NRTI_DATA_DIR` moves it).
+
+When none has it, it is downloaded from the NNDC to the user's data folder:
+310 MB, about a minute, once. The file is checked against a pinned SHA-256.
+To download it ahead of time (e.g. before working offline), run
+
+````bash
+pixi run nrti-download-endf
 ````
 
-is found automatically. An explicit path can always be given instead:
+and set `NRTI_ENDF_DOWNLOAD=0` to get an error instead of a download.
+
+The caches (templates, broadening matrices, the discovery scan) are in the
+user's cache folder (`%LOCALAPPDATA%\nrti-analysis\cache` on Windows,
+`~/.cache/nrti-analysis` on Linux; `NRTI_CACHE_DIR` moves it), not in the
+package, and can be deleted at any time.
+
+An explicit path can always be given instead:
 
 ````python
-from endf_database_util.local_endf import LocalENDFDatabase
+from nrti_analysis.endf_data.local_endf import LocalENDFDatabase
 
 db = LocalENDFDatabase(root=r"..\ENDF-B-VIII.0\ENDF-B-VIII.0")
 print(db.available_isotopes()[:5])
@@ -523,9 +680,9 @@ ENDF-102 (SLBW/MLBW, Reich-Moore and R-matrix):
 ````python
 import numpy as np
 
-from endf_database_util.local_endf import LocalENDFDatabase
-from endf_database_util.resonance import total_cross_section
-from endf_database_util.rmatrix import RMatrixParameters, rmatrix_total_cross_section
+from nrti_analysis.endf_data.local_endf import LocalENDFDatabase
+from nrti_analysis.endf_data.resonance import total_cross_section
+from nrti_analysis.endf_data.rmatrix import RMatrixParameters, rmatrix_total_cross_section
 
 db = LocalENDFDatabase()
 energies = np.linspace(1.0, 500.0, 20000)
@@ -581,7 +738,7 @@ entry in the dictionary is known to be noise and is not identified.
 
 ### Fitting a region against the ENDF database
 
-`data_manipulation/fit_endf.py` fits a measured region against the
+`src/nrti_analysis/analysis/fit_endf.py` fits a measured region against the
 cross-sections of a list of elements, without needing a dictionary of
 measured spectra at all. It is the theoretical counterpart of
 `fit_abundances.py`.
@@ -612,8 +769,8 @@ regions, and it is the *measured dictionary* route that needs one.
 ```python
 import numpy as np
 
-from data_manipulation.fit_endf import fit_region
-from endf_database_util.templates import build_fine_templates
+from nrti_analysis.analysis.fit_endf import fit_region
+from nrti_analysis.endf_data.templates import build_fine_templates
 
 # A profile is one transmission spectrum, and the energies are the bin
 # centres in eV.
@@ -633,7 +790,7 @@ print(dict(zip(result.symbols, result.fractions)))
 From the command line, a raw selection workspace can be fitted directly:
 
 ````bash
-python -m data_manipulation.fit_endf \
+python -m nrti_analysis.analysis.fit_endf \
     --workspace "path/to/Havar_5foils_div_Empty_normMonitor_selection.nxs=Havar/Havar_5foils" \
     --elements Co Cr Ni W Mo Mn Fe \
     --output endf_fits.csv
@@ -647,7 +804,7 @@ The regions of a dictionary can be fitted instead, which is convenient
 when the dictionary has already been built:
 
 ````bash
-python -m data_manipulation.fit_endf \
+python -m nrti_analysis.analysis.fit_endf \
     --dictionary dictionary_all_elements.npz \
     --elements Ag Au In Zn Cu Nb Fe \
     --exclude-background \
@@ -660,8 +817,8 @@ fitted broadening, and the fraction, areal density and correlation of each
 element.
 
 > [!NOTE]
-> The templates are cached on disk under
-> `endf_database_util/.cache/templates/`, so only the first run is slow.
+> The templates are cached on disk in the user's cache folder (see
+> [Locating the database](#locating-the-database)), so only the first run is slow.
 > Building the templates for all seven elements takes about fifteen seconds;
 > a cached run takes about a tenth of a second.
 
@@ -713,9 +870,9 @@ import numpy as np
 from pathlib import Path
 from mantid.simpleapi import Load
 
-from data_loading.load_and_normalise import convert_TOF_to_energy
-from data_manipulation.fit_endf import fit_region
-from endf_database_util.templates import build_templates
+from nrti_analysis.loading.load_and_normalise import convert_TOF_to_energy
+from nrti_analysis.analysis.fit_endf import fit_region
+from nrti_analysis.endf_data.templates import build_templates
 
 base = Path("../NPRAISE - standards/NPRAISE - standards/Normalised nGEM data/2Dmaps")
 workspace = Load(
@@ -920,13 +1077,13 @@ the ones the spectrum really constrains. They are reported in the
 
 ### Checking the fit against a standard
 
-`verify_standards.py` fits the measured standards, where the metadata
+`scripts/verify_standards.py` fits the measured standards, where the metadata
 says what should be in the sample, and compares the answer with the
 metadata. It needs the measured standards and the local ENDF database,
 and takes a few minutes:
 
 ````bash
-python verify_standards.py
+python scripts/verify_standards.py
 ````
 
 The free fit gives, for the Havar sample:
@@ -950,7 +1107,7 @@ turns it into *how much of each element*, because the depth of a dip gives
 the product of the amount of material and the cross-section, and only the
 metadata breaks that degeneracy.
 
-`data_manipulation/sample_metadata.py` holds that metadata: the thickness
+`src/nrti_analysis/analysis/sample_metadata.py` holds that metadata: the thickness
 of each sample, its composition, its density, its measured floor and its
 temperature. It
 can be read from a YAML file or from the Excel spreadsheet of the
@@ -986,8 +1143,8 @@ dip is fixed rather than fitted, the proportions are determined by the
 *shape* of the dip, which is far more robust when the dip is saturated.
 
 ````python
-from data_manipulation.fit_endf import fit_region
-from data_manipulation.sample_metadata import load_metadata
+from nrti_analysis.analysis.fit_endf import fit_region
+from nrti_analysis.analysis.sample_metadata import load_metadata
 
 metadata = load_metadata("configs/standards_metadata.yaml")
 havar = metadata["Havar/Havar_5foils"]
@@ -1003,7 +1160,7 @@ print(dict(zip(result.symbols, result.mass_fractions)))
 From the command line:
 
 ````bash
-python -m data_manipulation.fit_endf \
+python -m nrti_analysis.analysis.fit_endf \
     --dictionary dictionary_all_elements.npz \
     --elements Ag Au In Zn Cu Nb Fe \
     --metadata configs/standards_metadata.yaml \
@@ -1134,8 +1291,8 @@ overlap at all:
 The isotopes are fitted by giving their names instead of the element name:
 
 ```python
-from endf_database_util.templates import build_fine_isotope_templates
-from data_manipulation.fit_endf import fit_region
+from nrti_analysis.endf_data.templates import build_fine_isotope_templates
+from nrti_analysis.analysis.fit_endf import fit_region
 
 templates = build_fine_isotope_templates(["Ag-107", "Ag-109"], energies)
 
@@ -1150,7 +1307,7 @@ print(result.isotopes)           # {'Ag-107': 107, 'Ag-109': 109}
 From the command line:
 
 ````bash
-python -m data_manipulation.fit_endf \
+python -m nrti_analysis.analysis.fit_endf \
     --dictionary dictionary_all_elements.npz \
     --isotopes Ag-107 Ag-109 \
     --output isotope_fits.csv
@@ -1305,10 +1462,10 @@ the nuclides that do have a resonance in the range leaves **60 elements
 with a natural abundance** (and 191 isotopes). This is the whole candidate
 list, and it is small enough to fit all at once.
 
-`endf_database_util/discovery.py` performs the scan:
+`src/nrti_analysis/endf_data/discovery.py` performs the scan:
 
 ````python
-from endf_database_util.discovery import scan_database
+from nrti_analysis.endf_data.discovery import scan_database
 
 result = scan_database(1.0, 500.0)
 print(result.element_count)    # 60
@@ -1332,7 +1489,7 @@ nickel-59 and yttrium-90.
 The command line does the whole thing in one step:
 
 ````shell
-python -m data_manipulation.fit_endf \
+python -m nrti_analysis.analysis.fit_endf \
     --workspace "Havar/Havar_5foils_div_Empty_normMonitor_selection.nxs" \
     --discover \
     --output havar_discovery.csv
@@ -1432,7 +1589,7 @@ recovers copper in brass with a resonance areal density of 0.0149 against
 
 ## Generating synthetic spectra from the ENDF cross-sections
 
-`data_manipulation/synthesize.py` builds spectra from theory rather than
+`src/nrti_analysis/analysis/synthesize.py` builds spectra from theory rather than
 from the instrument. The cross-section of an element comes from the ENDF
 database, is broadened with the resolution model, and is turned into a
 spectrum with the transmission law `T = exp(-N σ)`, Poisson noise and the
@@ -1443,7 +1600,7 @@ sample of every composition. See
 [`docs/synthetic_data.md`](docs/synthetic_data.md) for the details.
 
 ```python
-from data_manipulation.synthesize import SyntheticGenerator
+from nrti_analysis.analysis.synthesize import SyntheticGenerator
 
 generator = SyntheticGenerator.from_dictionary("dictionary_all_elements.npz")
 result = generator.generate("Ag", n_samples=100, seed=0)
@@ -1452,35 +1609,49 @@ result = generator.generate("Ag", n_samples=100, seed=0)
 or from the command line:
 
 ```bash
-pixi run python -m data_manipulation.synthesize \
+pixi run python -m nrti_analysis.analysis.synthesize \
     --dictionary dictionary_all_elements.npz \
     --output-dir synthetic/ --n-samples 100
 ```
 
 ### Training a 1D CNN on the synthetic data
 
-`train_cnn.py` trains a small 1D CNN on the synthetic spectra and tests it
+`scripts/train_cnn.py` trains a small 1D CNN on the synthetic spectra and tests it
 on the **measured** standards. PyTorch lives in its own pixi environment, so
 that the default environment stays small and the Mantid install is not
 disturbed by it:
 
 ```bash
-pixi run -e ml python train_cnn.py --dictionary dictionary_all_elements.npz
+pixi run -e ml python scripts/train_cnn.py --dictionary dictionary_all_elements.npz
 ```
 
 The trained network can be saved with `--model`, and used again without
 retraining it:
 
 ```bash
-pixi run -e ml python train_cnn.py \
-    --dictionary dictionary_all_elements.npz --model cnn.pt
+pixi run -e ml python scripts/train_cnn.py \
+    --dictionary dictionary_all_elements.npz --model cnn.safetensors
 ```
 
 ```python
-from train_cnn import load_model, predict
+from nrti_analysis.analysis.cnn import load_model, predict
 
-model, classes = load_model("cnn.pt")
+model, classes = load_model("cnn.safetensors")
 predictions, probabilities = predict(model, spectra, classes)
+```
+
+The network is saved in the [safetensors](https://huggingface.co/docs/safetensors)
+format: the weights, with the classes, the settings needed to rebuild the
+network, the training metadata and (for a multi-label network) its
+per-class thresholds in the file's header. Unlike a pickled PyTorch
+checkpoint, loading it cannot run code. The thresholds saved with a
+network are used when no `--threshold` / `cnn_threshold` is given.
+
+Networks saved earlier as `.pt` checkpoints still load (their plain data
+only), and can be converted, with their thresholds:
+
+```bash
+pixi run -e ml python scripts/convert_model.py cnn.pt cnn.safetensors --thresholds thresholds.npy
 ```
 
 Elements with no measured standard can be added to the training set with
@@ -1489,8 +1660,8 @@ with the median brightness of the measured elements (the level is divided
 out before the network sees a spectrum, so only the noise depends on it):
 
 ```bash
-pixi run -e ml python train_cnn.py \
-    --dictionary dictionary_all_elements.npz --unmeasured Gd Ta --model cnn.pt
+pixi run -e ml python scripts/train_cnn.py \
+    --dictionary dictionary_all_elements.npz --unmeasured Gd Ta --model cnn.safetensors
 ```
 
 They cannot be scored, because there is nothing measured to test them on,
@@ -1509,8 +1680,8 @@ spectrum is called every element above `--threshold` (0.5), e.g.
 `Gd+Ta`, or `none`:
 
 ```bash
-pixi run -e ml python train_cnn.py --dictionary dictionary_all_elements.npz \
-    --unmeasured Gd Ta --max-elements 2 --model cnn_multi.pt
+pixi run -e ml python scripts/train_cnn.py --dictionary dictionary_all_elements.npz \
+    --unmeasured Gd Ta --max-elements 2 --model cnn_multi.safetensors
 ```
 
 Two things make the multi-label training set work:
@@ -1603,12 +1774,12 @@ weight (a guess, not checked).
 
 #### Classifying the sections of a segmentation
 
-`classify_sections.py` passes each section found by the segmentation to a
-trained network, and skips the sections flagged `open_beam`:
+`nrti-classify --cnn-model` passes each section found by the segmentation
+to a trained network, and skips the sections flagged `open_beam`:
 
 ```bash
-pixi run -e ml python classify_sections.py \
-    --segmentation regions.npz --model cnn.pt --output classes.json
+pixi run -e ml nrti-classify \
+    --segmentation regions.npz --cnn-model cnn.safetensors --output classes.json
 ```
 
 On the example runs, with Gd and Ta in the training set, the Au and In
@@ -1622,7 +1793,7 @@ single-label network; see above for the multi-label one.)
 
 **Layers.** Transmissions of layers multiply. So when a section is
 another section with something on top, dividing the two cancels what
-they share and leaves the layer. `classify_sections.py` fits
+they share and leaves the layer. `nrti-classify` fits
 
     ln T_section = c + k ln T_base + ln T_layer
 
@@ -1652,7 +1823,7 @@ multi-label network (`ratio` features):
 network changed the Gd probability from 0.10 to 0.62, so `--ensemble N`
 trains N networks, each on its own synthetic data and with its own
 starting weights, saves them in one checkpoint, and averages their
-probabilities. `classify_sections.py` prints the spread between the
+probabilities. `nrti-classify` prints the spread between the
 members after each probability (`Gd 0.67±0.15`); a large spread means
 the networks disagree, so the call is less certain. Three ensembles of 5
 networks (seeds 0, 1 and 2, the same settings as above):
@@ -1723,16 +1894,16 @@ the three ensembles:
 The energy calibration of a run therefore matters as much as the
 network does.
 
-**Finding the flight path (`data_manipulation/energy_calibration.py`).**
+**Finding the flight path (`src/nrti_analysis/analysis/energy_calibration.py`).**
 The paper sets L per campaign from the Gd and Ta resonances (23.44 m
 there). The nGEM position log in the standards folder has 23.01 to
 23.45 m for cycles 23_02 to 26_01. When L is not known for a run, it
 can be found from the run's own dips:
 
 ```bash
-pixi run python -m data_manipulation.energy_calibration --segmentation regions.npz
-pixi run -e ml python classify_sections.py --calibrate --segmentation regions.npz --model cnn.pt
-pixi run -e ml python classify_sections.py --flight-path 23.17 --segmentation regions.npz --model cnn.pt
+pixi run python -m nrti_analysis.analysis.energy_calibration --segmentation regions.npz
+pixi run -e ml nrti-classify --calibrate --segmentation regions.npz --cnn-model cnn.safetensors
+pixi run -e ml nrti-classify --flight-path 23.17 --segmentation regions.npz --cnn-model cnn.safetensors
 ```
 
 Each section's spectrum is slid along the energy axis. At every trial
@@ -1741,8 +1912,8 @@ candidate element at four thicknesses, and the profiles of the sections
 are summed, since they share one axis. The search covers flight paths
 of 22.8 to 23.7 m (`--flight-path-range`).
 
-The candidates are **every** element with a visible resonance between
-1 and 500 eV (`ALL_CANDIDATES`, 59 elements), not only the network's
+The candidates are **every** element that could be seen in the run's
+energy range (see "Running the analysis"), not only the network's
 classes. With only the classes, the Hg run lined Hg's dips up with
 another element's at 24.05 m, and the Gd-Ta run did the same at
 24.17 m.
@@ -1770,7 +1941,7 @@ to 0.91.
   range;
 - `wave_amplitude`: a slow wave in the baseline.
 
-`train_cnn.py --augment` switches them on with the values in
+`scripts/train_cnn.py --augment` switches them on with the values in
 `AUGMENTATION`: a shift of up to 0.5 %, a width of 0.8 to 1.25 times
 the measured one, a background of up to 5 % and a wave of up to 1 %.
 Each spectrum draws its own values.
@@ -1821,20 +1992,21 @@ is the size of the training set rather than the capacity of the network.
 
 #### Searching for the elements of a section (open set)
 
-`data_manipulation/element_search.py` finds the elements of a spectrum
-without a list of expected ones. It tries every element with a visible
-resonance between 1 and 500 eV (the 59 of `ALL_CANDIDATES`), so it can
-find an element that no network was trained on.
+`src/nrti_analysis/analysis/element_search.py` finds the elements of a spectrum
+without a list of expected ones. It tries every element that could be
+seen in the run's energy range, so it can find an element that no
+network was trained on.
 
 ```bash
-pixi run python -m data_manipulation.element_search --segmentation regions.npz --output search.json
-pixi run -e ml python classify_sections.py --calibrate --search --segmentation regions.npz --model cnn.pt
+pixi run python -m nrti_analysis.analysis.element_search --segmentation regions.npz --output search.json
+pixi run nrti-classify --calibrate --fit --segmentation regions.npz
 ```
 
 The command line finds each run's energy scale first (as `--calibrate`
-does; `--flight-path` or `--no-calibrate` to override). With `--search`,
-`classify_sections.py` prints the search under the CNN's answer for each
-section, as a second opinion.
+does; `--flight-path` or `--no-calibrate` to override). In
+`nrti-classify` and `NRTIAnalysis` this is "the fit" (`--fit`,
+`fit=True`); with `--cnn-model` as well, both answers are printed for
+each section, as a second opinion.
 
 **The model.** Each section is fitted in log transmission, where the
 absorption of the elements of a sample adds:

@@ -1,5 +1,5 @@
 __pycache__/
-endf_database_util/.cache/*
+src/nrti_analysis/endf_data/.cache/*
 .cache/
 .vscode/*
 verify_standards.json
@@ -11,5 +11,5 @@ cnn_results.json
 
 # scratch scripts and logs from diagnostic sessions
 scratch/
-_*.py
-_*.log
+/_*.py
+/_*.log

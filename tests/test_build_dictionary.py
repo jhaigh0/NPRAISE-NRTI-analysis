@@ -12,12 +12,12 @@ from mantid.simpleapi import (
     SaveNexus,
 )
 
-from data_manipulation.build_dictionary import (
+from nrti_analysis.analysis.build_dictionary import (
     ConfigError,
     build_configured_dictionary,
     load_dictionary_config,
 )
-from data_manipulation.dictionary import (
+from nrti_analysis.analysis.dictionary import (
     Dictionary,
     SelectionSpec,
     build_dictionary_from_selections,
@@ -279,8 +279,9 @@ class BuildFromSelectionsTests(unittest.TestCase):
             np.testing.assert_allclose(after.uncertainty, before.uncertainty)
 
     def test_the_uncertainty_is_kept(self):
-        from data_loading.load_and_normalise import convert_TOF_to_energy
         from mantid.simpleapi import Load
+
+        from nrti_analysis.loading.load_and_normalise import convert_TOF_to_energy
 
         dictionary = build_dictionary_from_selections(
             [SelectionSpec(name="gold", path=self.gold_path, isotopes=["Au-197"])],

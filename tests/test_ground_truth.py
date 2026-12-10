@@ -15,12 +15,12 @@ import unittest
 
 import numpy as np
 
-from data_manipulation.fit_endf import (
+from nrti_analysis.analysis.fit_endf import (
     _median_and_derivative,
     _normalise_model,
     fit_region,
 )
-from endf_database_util.templates import ElementTemplate, TemplateSet
+from nrti_analysis.endf_data.templates import ElementTemplate, TemplateSet
 
 
 class _Synthesiser:

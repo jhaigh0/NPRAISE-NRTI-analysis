@@ -7,7 +7,11 @@ import unittest
 
 import numpy as np
 
-from classify_sections import deepest_dip, find_layers, separate_layer
+from nrti_analysis.analysis.classify_sections import (
+    deepest_dip,
+    find_layers,
+    separate_layer,
+)
 
 N = 600
 ENERGY = np.arange(N)

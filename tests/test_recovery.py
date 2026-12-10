@@ -20,8 +20,8 @@ import unittest
 
 import numpy as np
 
-from data_manipulation.fit_endf import fit_region
-from endf_database_util.templates import ElementTemplate, TemplateSet
+from nrti_analysis.analysis.fit_endf import fit_region
+from nrti_analysis.endf_data.templates import ElementTemplate, TemplateSet
 
 # The tolerance on a recovered areal density. The fits converge to a few
 # parts in 10^9, so anything looser than this would not catch a scale

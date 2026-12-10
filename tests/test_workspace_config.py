@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from data_loading.workspace_config import (
+from nrti_analysis.loading.workspace_config import (
     ConfigError,
     load_config,
 )

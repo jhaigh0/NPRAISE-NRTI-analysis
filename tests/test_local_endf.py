@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from endf_database_util.local_endf import (
+from nrti_analysis.endf_data.local_endf import (
     LocalENDFDatabase,
     ResonanceParameters,
     RMatrixParameters,
@@ -116,6 +116,43 @@ class FindDatabaseRootTests(unittest.TestCase):
             self.assertRaises(FileNotFoundError),
         ):
             find_database_root(Path(tmpdir))
+
+    def _database(self, root: Path) -> Path:
+        (root / "neutrons").mkdir(parents=True)
+        (root / "neutrons" / "n-001_H_001.endf").write_text("")
+        return root
+
+    def test_finds_a_database_beside_an_ancestor(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            top = Path(tmpdir).resolve()
+            root = self._database(top / "ENDF-B-VIII.0")
+            start = top / "repo" / "src"
+            start.mkdir(parents=True)
+            self.assertEqual(find_database_root(start), root)
+
+    def test_finds_the_nested_release_layout(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            top = Path(tmpdir).resolve()
+            root = self._database(top / "ENDF-B-VIII.0" / "ENDF-B-VIII.0")
+            self.assertEqual(find_database_root(top / "ENDF-B-VIII.0"), root)
+            self.assertEqual(find_database_root(top), root)
+
+    def test_does_not_look_into_other_folders_of_an_ancestor(self):
+        # the layout of %LOCALAPPDATA%: the downloaded copy in
+        # nrti-analysis/ and the temporary folders in Temp/
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            top = Path(tmpdir).resolve()
+            self._database(top / "nrti-analysis" / "ENDF-B-VIII.0")
+            start = top / "Temp" / "tmp123"
+            start.mkdir(parents=True)
+            with self.assertRaises(FileNotFoundError):
+                find_database_root(start)
 
 
 if __name__ == "__main__":
