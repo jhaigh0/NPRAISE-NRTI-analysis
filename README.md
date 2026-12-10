@@ -18,6 +18,24 @@ directory, and `scripts/` can be run directly
 (`pixi run python scripts/train_cnn.py ...`). The tests run with
 `pixi run python -m unittest discover -s tests`.
 
+### Building the conda package
+
+The `[package]` section of `pixi.toml` builds `nrti-analysis` as one
+noarch conda package (about 1 MB) that runs on every platform:
+
+```bash
+pixi publish --path . --target-dir dist          # just the .conda file
+pixi publish --path . --to path/to/local-channel # an indexed channel to install from
+```
+
+It depends on `mantid` (not `mantidworkbench`) and the scientific
+libraries, so install it with the `conda-forge` and `mantid` channels.
+The CNN also needs `pytorch-cpu` (or `pytorch`) and `safetensors`, which
+conda cannot declare as optional, so install them alongside it to use
+`cnn_model=`. The ENDF database is downloaded on first use (see
+"Locating the database"). Change the version in both `pixi.toml` and
+`src/nrti_analysis/__init__.py`.
+
 ## Running the analysis
 
 The analysis of an imaging run has three steps: segment the image into

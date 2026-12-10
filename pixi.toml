@@ -4,6 +4,7 @@ channels = ["conda-forge", "mantid"]
 name = "NPRAISE_project"
 platforms = ["win-64", "linux-64"]
 version = "0.1.0"
+preview = ["pixi-build"]
 
 [tasks]
 
@@ -44,3 +45,33 @@ safetensors = ">=0.8.0,<0.9"
 [environments]
 default = { features = [], solve-group = "default" }
 ml = { features = ["ml"], solve-group = "ml" }
+
+# The conda package, built with `pixi build` (into the current folder, or
+# `--output-dir`). It is pure Python, so one noarch build serves every
+# platform. The CNN needs PyTorch and safetensors on top, which conda cannot
+# declare as optional: install `pytorch-cpu` (or `pytorch`) and `safetensors`
+# next to the package to use it.
+[package]
+name = "nrti-analysis"
+version = "0.1.0"  # keep in step with src/nrti_analysis/__init__.py
+
+[package.build]
+backend = { name = "pixi-build-python", version = "*" }
+
+[package.host-dependencies]
+hatchling = "*"
+
+# The same ranges as the development environment above, so that the package
+# runs with what it was tested with. periodictable stays below 2: version 2
+# has no natural abundance for U (the shipped candidate table was built with
+# the 1.7 abundances).
+[package.run-dependencies]
+mantid = ">=7.0.0,<8"
+numpy = ">=2.1.3,<3"
+scipy = ">=1.16.3,<2"
+scikit-learn = ">=1.9.0,<2"
+scikit-image = ">=0.26.0,<0.27"
+matplotlib-base = ">=3.10.0,<4"
+pyyaml = ">=6.0.3,<7"
+periodictable = ">=1.7.1,<2"
+endf = ">=0.1.12,<0.2"

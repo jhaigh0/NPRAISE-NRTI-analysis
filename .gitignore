@@ -11,5 +11,5 @@ cnn_results.json
 
 # scratch scripts and logs from diagnostic sessions
 scratch/
-_*.py
-_*.log
+/_*.py
+/_*.log
