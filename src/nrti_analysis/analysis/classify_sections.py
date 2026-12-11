@@ -52,7 +52,11 @@ from nrti_analysis.analysis.cnn import (
     member_probabilities,
     predict,
 )
-from nrti_analysis.analysis.element_search import SearchResult, search_sections
+from nrti_analysis.analysis.element_search import (
+    DEFAULT_FLOOR,
+    SearchResult,
+    search_sections,
+)
 from nrti_analysis.analysis.energy_calibration import (
     GridTemplates,
     instrument_name_of,
@@ -456,10 +460,15 @@ def describe_record(record: dict) -> list[str]:
             ]
             summary = " ".join(elements) or "none"
             start, end = found["reduced_chi2_start"], found["reduced_chi2_end"]
+            floor = found.get("floor", 0.0)
         else:
             summary = found.summary()
             start, end = found.reduced_chi2_start, found.reduced_chi2_end
-        lines.append(f"    fit: {summary} (reduced chi2 {start:.1f} -> {end:.1f})")
+            floor = found.floor
+        floor_text = f", floor {floor:.3f}" if floor > 0 else ""
+        lines.append(
+            f"    fit: {summary} (reduced chi2 {start:.1f} -> {end:.1f}{floor_text})"
+        )
     if "fit_error" in record:
         lines.append(f"    fit failed: {record['fit_error']}")
     for check in record.get("isotopes", {}).values():
@@ -468,7 +477,9 @@ def describe_record(record: dict) -> list[str]:
     return lines
 
 
-def _check_isotopes(path, records, templates, used_flight_path, scale) -> list[dict]:
+def _check_isotopes(
+    path, records, templates, used_flight_path, scale, floor
+) -> list[dict]:
     """Add the isotope checks of the elements found in a segmentation's sections."""
     elements = sorted(
         {
@@ -493,6 +504,7 @@ def _check_isotopes(path, records, templates, used_flight_path, scale) -> list[d
         isotopes.transmission,
         isotopes.seen,
         energy_scale=scale,
+        floor=floor,
     )
 
 
@@ -525,6 +537,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Find the elements by a greedy fit of the ENDF templates of every "
         "candidate element (element_search), which is not limited to the "
         "network's classes.",
+    )
+    parser.add_argument(
+        "--floor",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_FLOOR,
+        help="With --fit, fit a floor, the share of the beam that misses the "
+        "sample, as where a section only partly covers it.",
     )
     parser.add_argument(
         "--isotopes",
@@ -652,7 +671,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         if args.fit:
             try:
-                fits = search_sections(path, templates, energy_scale=scale)
+                fits = search_sections(
+                    path, templates, energy_scale=scale, floor=args.floor
+                )
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not fit {path}: {exc}", file=sys.stderr)
                 return 1
@@ -662,7 +683,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         record[key] = found[key]
             if args.isotopes:
                 try:
-                    records = _check_isotopes(path, records, templates, used, scale)
+                    records = _check_isotopes(
+                        path, records, templates, used, scale, args.floor
+                    )
                 except (OSError, KeyError, ValueError) as exc:
                     print(
                         f"Error: could not check the isotopes of {path}: {exc}",

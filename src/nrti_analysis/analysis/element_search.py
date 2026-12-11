@@ -31,6 +31,12 @@ already chosen), and stops when the best one left lowers it by less than
 the reduced :math:`\chi^2` keeps a spectrum that the templates cannot
 match exactly from collecting spurious elements.
 
+Where a section covers the sample only in part, a share :math:`a` of the
+beam passes beside it, and the measured transmission is
+:math:`(1 - a) T + a`: the dips of a thick sample have flat bottoms at
+:math:`a` instead of going black. With ``floor``, the search fits that
+floor when the spectrum shows one (see :func:`search_elements`).
+
 An element is flagged ``tentative`` when it was added while the fit was
 still poor (reduced :math:`\chi^2` above ``mismatch_chi2``) and lowers
 :math:`\chi^2` by less than ``tentative_fraction`` of the first element's
@@ -61,6 +67,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
+from scipy.optimize import minimize_scalar
 
 from nrti_analysis.analysis.energy_calibration import (
     GridTemplates,
@@ -89,6 +96,21 @@ DEFAULT_MAX_ELEMENTS = 6
 # element's improvement, is flagged tentative.
 DEFAULT_MISMATCH_CHI2 = 3.0
 DEFAULT_TENTATIVE_FRACTION = 0.05
+
+# Whether the search fits a floor, the share of the beam that misses the
+# sample.
+DEFAULT_FLOOR = True
+
+# A floor shows as flat-bottomed dips: it is only fitted when the bins within
+# 3 sigma of the darkest span at least this much in ln E. A pointed dip
+# leaves too little to tell a floor from a template that misses its depth.
+FLOOR_MIN_WIDTH = 0.025
+
+# The share of the bins that must be left once the bottom is left out.
+FLOOR_MIN_KEPT = 0.8
+
+# The number of floors the search is run at.
+FLOOR_TRIALS = 5
 
 
 @dataclass
@@ -124,6 +146,9 @@ class SearchResult:
         reduced_chi2_end: The reduced chi-squared of the final fit.
         n_bins: How many bins were fitted.
         chi2_end: The chi-squared of the final fit.
+        floor: The share of the beam that reaches the detector without
+            passing through the sample (see :func:`search_elements`), 0
+            when none was fitted.
     """
 
     steps: list[SearchStep] = field(default_factory=list)
@@ -131,6 +156,7 @@ class SearchResult:
     reduced_chi2_end: float = float("nan")
     n_bins: int = 0
     chi2_end: float = float("nan")
+    floor: float = 0.0
 
     @property
     def elements(self) -> list[str]:
@@ -141,6 +167,10 @@ class SearchResult:
     def tentative(self) -> list[str]:
         """The tentative elements."""
         return [s.element for s in self.steps if s.tentative]
+
+    def floor_text(self) -> str:
+        """The floor for a summary, e.g. ``', floor 0.08'``, or nothing."""
+        return f", floor {self.floor:.3f}" if self.floor > 0 else ""
 
     def summary(self) -> str:
         """The elements with their chi-squared improvements, e.g. ``Hf(8930) Zr(120)``."""
@@ -167,7 +197,12 @@ class SearchResult:
             "reduced_chi2_end": round(self.reduced_chi2_end, 3),
             "n_bins": self.n_bins,
             "chi2_end": round(self.chi2_end, 2),
+            "floor": round(self.floor, 4),
         }
+
+
+# The number of terms of the baseline.
+BASELINE_TERMS = 5
 
 
 def baseline_columns(centres: np.ndarray) -> np.ndarray:
@@ -240,6 +275,7 @@ def search_elements(
     max_elements: int = DEFAULT_MAX_ELEMENTS,
     mismatch_chi2: float = DEFAULT_MISMATCH_CHI2,
     tentative_fraction: float = DEFAULT_TENTATIVE_FRACTION,
+    floor: bool = DEFAULT_FLOOR,
 ) -> SearchResult:
     """Find the elements of one spectrum by forward selection of templates.
 
@@ -261,6 +297,10 @@ def search_elements(
             as poor, for the tentative flag.
         tentative_fraction: The share of the first element's improvement
             below which an element added to a poor fit is tentative.
+        floor: Whether to fit a floor: a share of the beam that misses the
+            sample, as where a section only partly covers it, so that its
+            dips cannot fall below that share. It is kept only when it
+            lowers the chi-squared as much as an element must.
 
     Returns:
         The elements found, in order, with the fit's quality.
@@ -289,6 +329,19 @@ def search_elements(
                 f"The template {key!r} has {np.shape(templates[key])} bins, "
                 f"but the spectrum has {centres.shape}."
             )
+    options = {
+        "energy_range": energy_range,
+        "min_transmission": min_transmission,
+        "sigma": sigma,
+        "max_elements": max_elements,
+        "mismatch_chi2": mismatch_chi2,
+        "tentative_fraction": tentative_fraction,
+        "floor": False,  # the searches it runs with each floor
+    }
+    if floor:
+        return _search_with_floor(
+            transmission, uncertainty, centres, templates, **options
+        )
     symbols = np.array([key.split("@")[0] for key in keys])
 
     problem = weighted_problem(
@@ -356,6 +409,120 @@ def search_elements(
     result.reduced_chi2_end = chi2 / (n_bins - base.shape[1] - len(chosen))
     result.chi2_end = chi2
     return result
+
+
+def _search_with_floor(
+    transmission: np.ndarray,
+    uncertainty: np.ndarray,
+    centres: np.ndarray,
+    templates: Mapping[str, np.ndarray],
+    **options,
+) -> SearchResult:
+    """Search a spectrum with a floor, and keep it if it is significant.
+
+    The measured transmission is ``(1 - a) T + a``, where ``a`` of the beam
+    misses the sample; up to the level, which the baseline takes up, the
+    floor is then a constant ``a`` taken off the spectrum. It shows as
+    flat-bottomed dips, so it is only tried when the bins within 3 sigma of
+    the darkest span ``FLOOR_MIN_WIDTH`` in ln E. The floor is at most
+    3 sigma above the darkest bin, and the bins within 3 sigma of that are
+    left out: with the floor taken off they are noise about zero, and say
+    nothing of the sample but where the floor is. The same bins are then
+    fitted whatever the floor, and the fit without one is compared on them
+    too.
+
+    The search is run at ``FLOOR_TRIALS`` floors up to the highest, and the
+    floor of the best is refined for its elements.
+    """
+    min_transmission = options["min_transmission"]
+    plain = search_elements(transmission, uncertainty, centres, templates, **options)
+    if not plain.steps:
+        return plain
+    used = weighted_problem(
+        transmission,
+        uncertainty,
+        centres,
+        options["energy_range"],
+        min_transmission,
+    ).used
+    darkest = np.min(transmission[used])
+    bottom = used & (transmission < darkest + 3 * uncertainty)
+    width = np.sum(np.gradient(np.log(centres))[bottom])
+    if width < FLOOR_MIN_WIDTH:
+        return plain
+    # the noise puts the darkest bin below the floor, which can be up to
+    # 3 sigma above it; the bins left are 3 sigma clear of that
+    highest = float(darkest + 3 * np.median(uncertainty[bottom]))
+    kept = (
+        used
+        & (transmission - 3 * uncertainty > highest)
+        & (transmission - highest > min_transmission)
+    )
+    if kept.sum() < FLOOR_MIN_KEPT * used.sum():
+        # the noise is as deep as the dips: no flat bottom to see
+        return plain
+    # the same bins whatever the floor
+    uncertainty = np.where(kept, uncertainty, np.nan)
+
+    without = search_elements(transmission, uncertainty, centres, templates, **options)
+    # the elements chosen depend on the floor (a thinner template suits a
+    # deeper floor), so the search is run at a few floors, and the floor is
+    # then refined for the elements of the best
+    trials = [(without, 0.0)] + [
+        (
+            search_elements(
+                transmission - level, uncertainty, centres, templates, **options
+            ),
+            level,
+        )
+        for level in highest * np.linspace(0.2, 1.0, FLOOR_TRIALS)
+    ]
+    found, level = min(trials, key=lambda trial: trial[0].chi2_end)
+    if found.steps:
+        chosen = [templates[s.template] for s in found.steps]
+        refined = _best_floor(
+            transmission, uncertainty, centres, chosen, highest, options
+        )
+        again = search_elements(
+            transmission - refined, uncertainty, centres, templates, **options
+        )
+        if again.chi2_end < found.chi2_end:
+            found, level = again, refined
+    n_parameters = BASELINE_TERMS + len(found.steps) + 1
+    found.reduced_chi2_end = found.chi2_end / (found.n_bins - n_parameters)
+    threshold = options["sigma"] ** 2 * max(1.0, found.reduced_chi2_end)
+    if without.chi2_end - found.chi2_end < threshold:
+        return plain
+    found.floor = level
+    found.reduced_chi2_start = without.reduced_chi2_start
+    return found
+
+
+def _best_floor(transmission, uncertainty, centres, chosen, highest, options):
+    """The floor, up to ``highest``, that best fits some templates."""
+
+    def chi2(level: float) -> float:
+        problem = weighted_problem(
+            transmission - level,
+            uncertainty,
+            centres,
+            options["energy_range"],
+            options["min_transmission"],
+        )
+        design = np.column_stack([problem.base, *map(problem.column, chosen)])
+        fitted, *_ = np.linalg.lstsq(design, problem.target, rcond=None)
+        residual = problem.target - design @ fitted
+        return float(residual @ residual)
+
+    grid = np.linspace(0.0, highest, 25)
+    values = [chi2(level) for level in grid]
+    best = int(np.argmin(values))
+    low, high = grid[max(best - 1, 0)], grid[min(best + 1, grid.size - 1)]
+    if high > low:
+        refined = minimize_scalar(chi2, bounds=(low, high), method="bounded")
+        if refined.fun < values[best]:
+            return float(refined.x)
+    return float(grid[best])
 
 
 def search_sections(
@@ -458,6 +625,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--sigma", type=float, default=DEFAULT_SIGMA)
     parser.add_argument("--max-elements", type=int, default=DEFAULT_MAX_ELEMENTS)
     parser.add_argument(
+        "--floor",
+        action=argparse.BooleanOptionalAction,
+        default=DEFAULT_FLOOR,
+        help="Fit a floor, the share of the beam that misses the sample.",
+    )
+    parser.add_argument(
         "--output", type=Path, default=None, help="A JSON file of the results."
     )
     args = parser.parse_args(argv)
@@ -496,6 +669,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 energy_scale=scale,
                 sigma=args.sigma,
                 max_elements=args.max_elements,
+                floor=args.floor,
             )
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: {path}: {exc}", file=sys.stderr)
@@ -510,7 +684,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 found = record["fit"]
                 print(
                     f"{head}: {found.summary()}   [reduced chi2 "
-                    f"{found.reduced_chi2_start:.1f} -> {found.reduced_chi2_end:.1f}]"
+                    f"{found.reduced_chi2_start:.1f} -> {found.reduced_chi2_end:.1f}"
+                    f"{found.floor_text()}]"
                 )
                 record["fit"] = found.to_dict()
             elif "fit_error" in record:

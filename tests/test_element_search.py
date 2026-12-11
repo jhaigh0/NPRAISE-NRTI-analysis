@@ -162,6 +162,48 @@ class SearchTests(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(columns)))
 
 
+class FloorTests(unittest.TestCase):
+    """A share of the beam that misses the sample keeps its dips off zero."""
+
+    def _partly_covered(self, share, depth=100.0):
+        # a thick sample, with flat-bottomed dips, covering the section only
+        # in part
+        # the rest of the section sees the open beam, transmission 1
+        spectrum, error = _measured({"Aa": depth})
+        return (1 - share) * spectrum + share, error
+
+    def test_the_floor_is_found(self):
+        spectrum, error = self._partly_covered(0.1)
+        result = search_elements(spectrum, error, CENTRES, _templates(), floor=True)
+        self.assertEqual(result.elements, ["Aa"])
+        self.assertAlmostEqual(result.floor, 0.1, delta=0.005)
+        self.assertLess(result.reduced_chi2_end, 1.5)
+
+    def test_without_the_floor_the_dips_are_misfitted(self):
+        spectrum, error = self._partly_covered(0.1)
+        plain = search_elements(spectrum, error, CENTRES, _templates(), floor=False)
+        floored = search_elements(spectrum, error, CENTRES, _templates(), floor=True)
+        self.assertGreater(plain.reduced_chi2_end, 5 * floored.reduced_chi2_end)
+
+    def test_a_fully_covered_section_has_no_floor(self):
+        spectrum, error = self._partly_covered(0.0)
+        result = search_elements(spectrum, error, CENTRES, _templates(), floor=True)
+        self.assertEqual(result.floor, 0.0)
+        self.assertEqual(result.elements, ["Aa"])
+
+    def test_a_pointed_dip_gets_no_floor(self):
+        # too thin to saturate: its depth is the template's to explain
+        spectrum, error = self._partly_covered(0.1, depth=3.0)
+        result = search_elements(spectrum, error, CENTRES, _templates(), floor=True)
+        self.assertEqual(result.floor, 0.0)
+
+    def test_a_spectrum_without_dips_has_no_floor(self):
+        spectrum, error = _measured({})
+        result = search_elements(spectrum, error, CENTRES, _templates(), floor=True)
+        self.assertEqual(result.steps, [])
+        self.assertEqual(result.floor, 0.0)
+
+
 class SearchSectionsTests(unittest.TestCase):
     """Tests for search_sections on a saved segmentation."""
 

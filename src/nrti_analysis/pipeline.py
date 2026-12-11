@@ -69,6 +69,7 @@ from nrti_analysis.analysis.classify_sections import (
 )
 from nrti_analysis.analysis.element_search import (
     DEFAULT_ENERGY_RANGE,
+    DEFAULT_FLOOR,
     DEFAULT_MAX_ELEMENTS,
     DEFAULT_MIN_TRANSMISSION,
     DEFAULT_MISMATCH_CHI2,
@@ -204,6 +205,8 @@ class NRTIAnalysis:
             poor, for the tentative flag.
         fit_tentative_fraction: The share of the first element's improvement
             below which an element added to a poor fit is tentative.
+        fit_floor: Whether to fit a floor, the share of the beam that misses
+            the sample, as where a section only partly covers it.
         fit_isotopes: Whether to check, for each element the fit finds,
             whether its isotopes are in their natural proportions (see
             :mod:`nrti_analysis.analysis.isotopes`).
@@ -273,6 +276,7 @@ class NRTIAnalysis:
     fit_min_transmission: float = DEFAULT_MIN_TRANSMISSION
     fit_mismatch_chi2: float = DEFAULT_MISMATCH_CHI2
     fit_tentative_fraction: float = DEFAULT_TENTATIVE_FRACTION
+    fit_floor: bool = DEFAULT_FLOOR
     fit_isotopes: bool = False
 
     verbose: bool = False
@@ -533,6 +537,7 @@ class NRTIAnalysis:
             max_elements=self.fit_max_elements,
             mismatch_chi2=self.fit_mismatch_chi2,
             tentative_fraction=self.fit_tentative_fraction,
+            floor=self.fit_floor,
         )
         if self.fit_isotopes:
             found = self._check_isotopes(result, found, templates)
@@ -577,6 +582,7 @@ class NRTIAnalysis:
             max_elements=self.fit_max_elements,
             mismatch_chi2=self.fit_mismatch_chi2,
             tentative_fraction=self.fit_tentative_fraction,
+            floor=self.fit_floor,
         )
 
     def _isotope_templates(

@@ -238,7 +238,7 @@ def check_isotopes(
         transmission, uncertainty, centres, candidates, sigma=sigma, **options
     )
     problem = weighted_problem(
-        np.asarray(transmission, dtype=float),
+        np.asarray(transmission, dtype=float) - refit.floor,
         np.asarray(uncertainty, dtype=float),
         np.asarray(centres, dtype=float),
         options.get("energy_range", DEFAULT_ENERGY_RANGE),
