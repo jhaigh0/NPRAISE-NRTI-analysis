@@ -131,4 +131,5 @@ times the reduced $\chi^2$ (at least 1), with $\sigma = 5$ by default.
 Unlike the CNN, the fit needs no training and tries every candidate
 element, so it can find an element nobody expected, and it works on any
 binning. It is slower, and two elements that share a dip can be confused.
-See [The fit](methods/fit.md).
+Optionally, it then checks whether each element it finds has its natural
+isotopic composition. See [The fit](methods/fit.md).

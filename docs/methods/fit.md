@@ -61,6 +61,58 @@ In Python, `section["fit"]` is a
 elements in `.elements`, the tentative ones in `.tentative`, and every step
 in `.steps`.
 
+## Isotopes
+
+The isotopes of an element have their resonances at different energies, so
+a sample that is not of natural composition, such as enriched or separated
+material, can be told from a natural one. With `fit_isotopes=True` (or
+`nrti-classify --fit --isotopes`), the fit of each section is checked by
+searching it again with the isotopes of the elements it found added to the
+candidates. Each isotope is a template of its own, at the thicknesses of
+its element, so the search can choose an isotope next to its element or
+instead of it.
+
+When a sample is not natural, the fit with natural elements is often
+padded out with other elements whose dips make up for the mismatch. The
+second search drops them. So each element's isotopes are judged against
+the better of the first fit and the second with them swapped back for the
+element:
+
+| Verdict | When |
+| --- | --- |
+| natural | the search chose none of the element's isotopes, or lowered $\chi^2$ by less than $\sigma^2$ times the reduced $\chi^2$ (at least 1) |
+| not natural | it lowered $\chi^2$ by more than that, *and* by at least half |
+| unclear | it lowered $\chi^2$ by more than that, but by less than half |
+
+The second condition is there because the ENDF dips never match the
+measured ones exactly. Extra templates always absorb some of that
+mismatch, so on a strong spectrum a significant but modest improvement is
+as likely to be a poor fit as an enrichment. An enriched sample changes
+the dips so much that the fit improves several times over.
+
+```text
+fit: Ag(1016353) Au(78157) Cs(88823) Ta(21540)? Dy(8337)? Tm(5610)? (reduced chi2 1105.9 -> 123.6)
+isotopes of Ag: Ag-107 0.0 %, Ag-109 100.0 % (natural 52 %, 48 %): not natural (χ² 152552 -> 71067); with them, Dy not needed
+```
+
+The shares are atomic fractions among the isotopes with resonances in
+range, given only when the verdict is *not natural*. They add up the
+isotope templates chosen and the element's own, split in its natural
+proportions, and are as rough as the fit's amounts. The elements after
+"with them" are those of the fit that the second search did without. In
+Python, each section gains `section["isotopes"]`, a dict of
+{class}`~nrti_analysis.analysis.isotopes.IsotopeCheck` by element, with
+the second search in `.refit`.
+
+The check is built to avoid false alarms rather than to catch every
+enriched sample:
+
+- Only the isotopes of elements the fit found are tried. A sample of
+  almost one isotope that the fit does not find as its element is not
+  checked.
+- Isotopes whose resonances overlap, or fall outside the fitted range,
+  cannot be told apart.
+
 ## Limitations
 
 - An element with few dips in range can be mistaken for another.
