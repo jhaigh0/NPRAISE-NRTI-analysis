@@ -52,13 +52,18 @@ from nrti_analysis.analysis.cnn import (
     member_probabilities,
     predict,
 )
-from nrti_analysis.analysis.element_search import search_sections
+from nrti_analysis.analysis.element_search import SearchResult, search_sections
 from nrti_analysis.analysis.energy_calibration import (
     GridTemplates,
     instrument_name_of,
     rescale,
     segmentation_scale,
     used_flight_path_of,
+)
+from nrti_analysis.analysis.isotopes import (
+    IsotopeTemplates,
+    check_sections,
+    plain_checks,
 )
 from nrti_analysis.analysis.segmentation import load_sections
 
@@ -457,7 +462,38 @@ def describe_record(record: dict) -> list[str]:
         lines.append(f"    fit: {summary} (reduced chi2 {start:.1f} -> {end:.1f})")
     if "fit_error" in record:
         lines.append(f"    fit failed: {record['fit_error']}")
+    for check in record.get("isotopes", {}).values():
+        if hasattr(check, "summary"):
+            lines.append(f"    {check.summary()}")
     return lines
+
+
+def _check_isotopes(path, records, templates, used_flight_path, scale) -> list[dict]:
+    """Add the isotope checks of the elements found in a segmentation's sections."""
+    elements = sorted(
+        {
+            e
+            for r in records
+            if isinstance(r.get("fit"), SearchResult)
+            for e in r["fit"].elements
+        }
+    )
+    isotopes = IsotopeTemplates(
+        load_sections(path)["x_bins"],
+        elements,
+        instrument=instrument_name_of(path),
+        flight_path=used_flight_path,
+    )
+    if isotopes.generator is None:
+        return records
+    return check_sections(
+        path,
+        records,
+        templates,
+        isotopes.transmission,
+        isotopes.seen,
+        energy_scale=scale,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -489,6 +525,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Find the elements by a greedy fit of the ENDF templates of every "
         "candidate element (element_search), which is not limited to the "
         "network's classes.",
+    )
+    parser.add_argument(
+        "--isotopes",
+        action="store_true",
+        help="With --fit, check whether the isotopes of each element found are in "
+        "their natural proportions.",
     )
     parser.add_argument(
         "--output", type=Path, default=None, help="A JSON file of the results."
@@ -535,6 +577,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cnn_model is None and not args.fit:
         parser.error("give --cnn-model, --fit, or both")
+    if args.isotopes and not args.fit:
+        parser.error("--isotopes needs --fit")
     if args.flight_path is not None and len(args.flight_path) not in (
         1,
         len(args.segmentation),
@@ -616,6 +660,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for key in ("fit", "fit_error"):
                     if key in found:
                         record[key] = found[key]
+            if args.isotopes:
+                try:
+                    records = _check_isotopes(path, records, templates, used, scale)
+                except (OSError, KeyError, ValueError) as exc:
+                    print(
+                        f"Error: could not check the isotopes of {path}: {exc}",
+                        file=sys.stderr,
+                    )
+                    return 1
         print(f"\n{path.name}")
         if scale != 1.0:
             print(
@@ -626,6 +679,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("\n".join(describe_record(record)))
             if "fit" in record:
                 record["fit"] = record["fit"].to_dict()
+            if "isotopes" in record:
+                record["isotopes"] = plain_checks(record["isotopes"])
         results[str(path)] = records
 
     if args.output is not None:

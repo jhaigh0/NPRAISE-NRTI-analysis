@@ -58,6 +58,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -174,6 +175,56 @@ def baseline_columns(centres: np.ndarray) -> np.ndarray:
     )
 
 
+class WeightedProblem(NamedTuple):
+    """A spectrum set up for the fit in log transmission.
+
+    Attributes:
+        used: Which bins are fitted.
+        weight: The weight of each fitted bin, the inverse of the error of
+            its ``ln T``.
+        target: The weighted ``ln T`` of the fitted bins.
+        base: The weighted baseline columns.
+    """
+
+    used: np.ndarray
+    weight: np.ndarray
+    target: np.ndarray
+    base: np.ndarray
+
+    def column(self, transmission: np.ndarray) -> np.ndarray:
+        """The weighted ``ln T`` of a template, on the fitted bins."""
+        values = np.asarray(transmission, dtype=float)[self.used]
+        return np.log(np.clip(values, 1e-6, None)) * self.weight
+
+
+def weighted_problem(
+    transmission: np.ndarray,
+    uncertainty: np.ndarray,
+    centres: np.ndarray,
+    energy_range: tuple[float, float] | None = DEFAULT_ENERGY_RANGE,
+    min_transmission: float = DEFAULT_MIN_TRANSMISSION,
+) -> WeightedProblem:
+    """Choose the bins of a spectrum to fit, and weight them.
+
+    A bin is fitted when its transmission and error are finite, the error is
+    positive, the transmission is above ``min_transmission``, and it is in
+    ``energy_range`` (any energy when None).
+    """
+    with np.errstate(invalid="ignore", divide="ignore"):
+        used = (
+            np.isfinite(transmission)
+            & np.isfinite(uncertainty)
+            & (uncertainty > 0)
+            & (transmission > min_transmission)
+        )
+        if energy_range is not None:
+            used &= (centres >= energy_range[0]) & (centres <= energy_range[1])
+    weight = transmission[used] / uncertainty[used]
+    target = np.log(transmission[used]) * weight
+    base = baseline_columns(centres[used]) * weight[:, None]
+    return WeightedProblem(used, weight, target, base)
+
+
 def search_elements(
     transmission: np.ndarray,
     uncertainty: np.ndarray,
@@ -237,31 +288,13 @@ def search_elements(
             )
     symbols = np.array([key.split("@")[0] for key in keys])
 
-    with np.errstate(invalid="ignore", divide="ignore"):
-        used = (
-            np.isfinite(transmission)
-            & np.isfinite(uncertainty)
-            & (uncertainty > 0)
-            & (transmission > min_transmission)
-        )
-        if energy_range is not None:
-            used &= (centres >= energy_range[0]) & (centres <= energy_range[1])
-    baseline = baseline_columns(centres[used])
-    if used.sum() <= baseline.shape[1] + max_elements + 1:
-        raise ValueError(f"Only {int(used.sum())} bins are usable, too few to search.")
-
-    weight = transmission[used] / uncertainty[used]
-    target = np.log(transmission[used]) * weight
-    base = baseline * weight[:, None]
-    optical = (
-        np.vstack(
-            [
-                np.log(np.clip(np.asarray(templates[k], dtype=float)[used], 1e-6, None))
-                for k in keys
-            ]
-        )
-        * weight[None, :]
+    problem = weighted_problem(
+        transmission, uncertainty, centres, energy_range, min_transmission
     )
+    used, _, target, base = problem
+    if used.sum() <= base.shape[1] + max_elements + 1:
+        raise ValueError(f"Only {int(used.sum())} bins are usable, too few to search.")
+    optical = np.vstack([problem.column(templates[k]) for k in keys])
     n_bins = int(used.sum())
 
     def fit(columns: np.ndarray) -> tuple[float, np.ndarray]:

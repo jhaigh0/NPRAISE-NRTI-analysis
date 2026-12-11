@@ -82,6 +82,11 @@ from nrti_analysis.analysis.energy_calibration import (
     candidate_templates,
     segmentation_scale,
 )
+from nrti_analysis.analysis.isotopes import (
+    IsotopeTemplates,
+    check_sections,
+    plain_checks,
+)
 from nrti_analysis.analysis.segmentation import (
     LoadedRun,
     RunGeometry,
@@ -199,6 +204,9 @@ class NRTIAnalysis:
             poor, for the tentative flag.
         fit_tentative_fraction: The share of the first element's improvement
             below which an element added to a poor fit is tentative.
+        fit_isotopes: Whether to check, for each element the fit finds,
+            whether its isotopes are in their natural proportions (see
+            :mod:`nrti_analysis.analysis.isotopes`).
 
     **Other**
 
@@ -265,6 +273,7 @@ class NRTIAnalysis:
     fit_min_transmission: float = DEFAULT_MIN_TRANSMISSION
     fit_mismatch_chi2: float = DEFAULT_MISMATCH_CHI2
     fit_tentative_fraction: float = DEFAULT_TENTATIVE_FRACTION
+    fit_isotopes: bool = False
 
     verbose: bool = False
 
@@ -488,7 +497,7 @@ class NRTIAnalysis:
             energy_scale=result.energy_scale,
         )
         for new, old in zip(sections, result.sections, strict=True):
-            for key in ("fit", "fit_error"):
+            for key in ("fit", "fit_error", "isotopes"):
                 if key in old:
                     new[key] = old[key]
         return replace(
@@ -525,14 +534,67 @@ class NRTIAnalysis:
             mismatch_chi2=self.fit_mismatch_chi2,
             tentative_fraction=self.fit_tentative_fraction,
         )
+        if self.fit_isotopes:
+            found = self._check_isotopes(result, found, templates)
         sections = []
         for old, new in zip(result.sections, found, strict=True):
-            record = {k: v for k, v in old.items() if k not in ("fit", "fit_error")}
-            for key in ("fit", "fit_error"):
+            keys = ("fit", "fit_error", "isotopes")
+            record = {k: v for k, v in old.items() if k not in keys}
+            for key in keys:
                 if key in new:
                     record[key] = new[key]
             sections.append(record)
         return replace(result, sections=sections, settings=self.settings())
+
+    def _check_isotopes(
+        self, result: AnalysisResult, found: list[dict], templates: dict
+    ) -> list[dict]:
+        """Add the isotope checks of the elements the fit found to its records."""
+        elements = sorted(
+            {
+                e
+                for r in found
+                if isinstance(r.get("fit"), SearchResult)
+                for e in r["fit"].elements
+            }
+        )
+        isotopes = self._isotope_templates(result, elements)
+        if isotopes.generator is None:
+            return found
+        self._say("checking the isotopes")
+        return check_sections(
+            result.arrays(),
+            found,
+            templates,
+            isotopes.transmission,
+            isotopes.seen,
+            energy_scale=result.energy_scale,
+            energy_range=(
+                None if self.fit_energy_range is None else tuple(self.fit_energy_range)
+            ),
+            min_transmission=self.fit_min_transmission,
+            sigma=self.fit_sigma,
+        )
+
+    def _isotope_templates(
+        self, result: AnalysisResult, elements: Sequence[str]
+    ) -> IsotopeTemplates:
+        """The isotopes of some elements on a run's bins, built once."""
+        instrument = get_instrument(result.instrument)
+        flight_path = result.used_flight_path or instrument.flight_path
+        edges = np.ascontiguousarray(result.x_bins, dtype=float)
+        key = (
+            "isotopes",
+            edges.tobytes(),
+            instrument,
+            round(flight_path, 4),
+            tuple(elements),
+        )
+        if key not in self._cache:
+            self._cache[key] = IsotopeTemplates(
+                edges, elements, instrument=instrument, flight_path=flight_path
+            )
+        return self._cache[key]
 
     def _say(self, *args) -> None:
         if self.verbose:
@@ -579,7 +641,10 @@ class NRTIAnalysis:
         if key not in self._cache:
             self._say(f"building the ENDF templates of {len(candidates)} elements")
             self._cache[key], _ = candidate_templates(
-                edges, candidates, instrument=instrument, flight_path=flight_path
+                edges,
+                candidates,
+                instrument=instrument,
+                flight_path=flight_path,
             )
         return self._cache[key]
 
@@ -702,6 +767,8 @@ class AnalysisResult:
             record = dict(record)
             if isinstance(record.get("fit"), SearchResult):
                 record["fit"] = record["fit"].to_dict()
+            if "isotopes" in record:
+                record["isotopes"] = plain_checks(record["isotopes"])
             sections.append(record)
         result = {
             "settings": self.settings,
