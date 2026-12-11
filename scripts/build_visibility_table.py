@@ -7,9 +7,9 @@ the instrument resolution), on a grid of 0.5 % bins from 0.1 eV to 20 keV.
 energy range in it to find the elements that could be seen there, which
 takes about a second instead of the minutes a full ENDF evaluation takes.
 
-The elements are those with a natural abundance, less the noble gases (which
-are not in solid samples) and the elements with no stable isotope, except Th
-and U, which are found in nature.
+The elements are those with a natural abundance, except the noble gases (which
+are not in solid samples) and the elements with no stable isotope (except Th
+and U, which are found in nature).
 
 Run it again when the ENDF library or the instrument model changes::
 

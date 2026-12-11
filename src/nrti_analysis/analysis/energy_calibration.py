@@ -1,26 +1,29 @@
-"""Find the energy scale of a run from where its resonance dips fall.
+r"""Find the energy scale of a run from where its resonance dips fall.
 
-A run is converted from time of flight to energy with an assumed flight
-path L, as ``E = m L**2 / (2 t**2)``. The detector is portable, so the
-true L changes between campaigns (23.01 to 23.45 m in the nGEM position
-log), and a run converted with the wrong L has every energy off by the
-same factor, ``scale = (L_used / L_true)**2``. A 2 % error moves Au's
-4.906 eV dip most of the way to Ag's 5.19 eV dip, so a classifier
-trained on ENDF energies confuses the two.
+A run is converted from time of flight :math:`t` to energy with an assumed
+flight path :math:`L`:
+
+.. math::
+
+    E = \frac{m_n L^2}{2 t^2}
+
+If :math:`L` is wrong, every energy is off by the same factor
+
+.. math::
+
+    s = \left(\frac{L_\text{used}}{L_\text{true}}\right)^2
+
+and even a small error can move one element's dips onto another's.
 
 The scale is found by sliding each section's spectrum along the energy
 axis and fitting it, at each trial scale, with the ENDF transmission of
-each candidate element (plus a level and a smooth slope in ln E, which
-take up 1/v absorption and scattering). The dips line up best at the
-true scale. The profiles of the sections are summed, because they share
-one energy axis, and each section uses whichever element fits it best,
-so the elements need not be known. A section of an element that is not a
-candidate simply fits badly at every scale and adds little.
+each candidate element (plus a level and a slope in :math:`\ln E`). The
+dips line up best at the true scale. The sections share one energy axis,
+so their profiles are summed, and each section uses whichever candidate
+fits it best, so the elements need not be known.
 
-Example::
-
-    pixi run python -m nrti_analysis.analysis.energy_calibration \\
-        --segmentation regions.npz
+From the command line, the calibration is part of ``nrti-classify
+--calibrate``.
 """
 
 from __future__ import annotations
@@ -88,12 +91,12 @@ class ScaleEstimate:
 
 
 def rescale(spectra: np.ndarray, centres: np.ndarray, scale: float) -> np.ndarray:
-    """Move spectra recorded with an energy axis off by ``scale`` to the true one.
+    r"""Move spectra recorded with an energy axis off by ``scale`` to the true one.
 
-    A dip at the true energy ``E`` was recorded at ``scale * E``, so the
-    true spectrum at ``E`` is the recorded one at ``scale * E``. It is
-    interpolated in ln E. Energies that fall outside the recorded range
-    are NaN.
+    With :math:`s` the scale, a dip at the true energy :math:`E` was
+    recorded at :math:`sE`, so the true spectrum at :math:`E` is the
+    recorded one at :math:`sE`. It is interpolated in :math:`\ln E`.
+    Energies that fall outside the recorded range are NaN.
 
     Args:
         spectra: One spectrum per row, or a single spectrum.

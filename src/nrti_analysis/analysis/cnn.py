@@ -1,11 +1,9 @@
 """The 1D CNN that identifies the elements of a neutron spectrum.
 
 This module holds what is needed to use a trained network: building it,
-saving and loading it (as ``.safetensors`` files), and predicting with it. Training it is done by
-``scripts/train_cnn.py``, which is not part of the installed package.
-
-PyTorch is imported only when a network is built or used, so the rest of
-the package works without it.
+saving and loading it (as ``.safetensors`` files), and predicting with it.
+Training is not part of the installed package; the networks are trained by
+the developers.
 """
 
 from __future__ import annotations
@@ -205,9 +203,9 @@ def save_model(
             outputs them.
         metadata: Anything else worth keeping, such as the accuracy. It
             must be JSON-serialisable.
-        thresholds: The per-class thresholds of a multi-label network
-            (``calibrate_thresholds`` in ``scripts/train_cnn.py``), used
-            when no threshold is given to classify with.
+        thresholds: The per-class thresholds of a multi-label network,
+            calibrated when it was trained, used when no threshold is given
+            to classify with.
 
     Returns:
         The path that was written.
@@ -440,7 +438,7 @@ def predict(
             outputs them.
         threshold: The probability above which a multi-label network
             calls an element present: one value for every element, or
-            one per class (see ``calibrate_thresholds`` in ``scripts/train_cnn.py``).
+            one per class (such as the thresholds saved with the network).
 
     Returns:
         The predicted label of each spectrum and the probability of

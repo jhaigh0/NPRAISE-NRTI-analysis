@@ -1,64 +1,53 @@
-"""Find which elements a spectrum contains by a greedy fit of ENDF templates.
+r"""Find which elements a spectrum contains by a greedy fit of ENDF templates.
 
-A CNN only knows the elements it was trained on. This search tries every
-element that could be seen in the run's energy range (see
-:func:`~nrti_analysis.analysis.candidates.candidates_for`), so it can find an
-element nobody expected, such as the Hf in a piece of Zr.
+Every element that could be seen in the run's energy range is tried (see
+:func:`~nrti_analysis.analysis.candidates.candidates_for`), so the search
+can find elements that were not expected.
 
 The spectrum is fitted in log transmission, where the absorption of the
-elements of a sample adds::
+elements of a sample adds:
 
-    ln T(E) = baseline(E) + sum_j k_j ln T_j(E)
+.. math::
 
-- The baseline (a level, ``ln E``, ``(ln E)**2``, ``(ln E)**3`` and
-  ``E**-1/2``) takes up everything without resonances: the level of the
-  run (including a wrong exposure), scattering, 1/v absorption and slow
-  trends. Without it, elements with no dips in range (Bi, Cd) get picked
-  to bend the background.
-- ``T_j`` is the ENDF transmission of an element at one of a few
-  thicknesses (:func:`~nrti_analysis.analysis.energy_calibration.element_templates`),
-  broadened like the measurement. A thin and a thick template differ in
-  shape (black dips saturate), so the thickness closest in shape is used.
-- ``k_j`` scales the template's optical depth and must be positive.
+    \ln T(E) = b(E) + \sum_j k_j \ln T_j(E), \qquad k_j \ge 0
 
-Each bin is weighted by ``T / sigma``, the inverse of the error of
-``ln T``, so each trial is a small weighted linear least-squares fit.
+- The baseline :math:`b(E)` (a level, :math:`\ln E`, :math:`(\ln E)^2`,
+  :math:`(\ln E)^3` and :math:`E^{-1/2}`) takes up everything without
+  resonances: the level of the run, scattering, :math:`1/v` absorption and
+  slow trends.
+- :math:`T_j` is the ENDF transmission of an element at one of a few
+  thicknesses, broadened like the measurement. Thin and thick templates
+  differ in shape (black dips saturate), so the thickness closest in shape
+  is used.
+- :math:`k_j` scales the template's optical depth.
+
+Each bin is weighted by :math:`T / \sigma_T`, the inverse of the error of
+:math:`\ln T`.
 
 The search is forward selection: starting from the baseline alone, it
-adds whichever element lowers the chi-squared most (refitting those
-already chosen with it), and stops when the best one left lowers it by
-less than ``sigma**2`` times the reduced chi-squared (at least 1). The
-scaling matters for strong spectra: when even the best model leaves a
-reduced chi-squared of 40 (the ENDF dips never match the measured ones
-exactly), the errors are effectively understated by sqrt(40), and
-without it every strong spectrum collects spurious elements.
+adds whichever element lowers :math:`\chi^2` most (refitting those
+already chosen), and stops when the best one left lowers it by less than
+:math:`\sigma^2` times the reduced :math:`\chi^2` (at least 1). Scaling by
+the reduced :math:`\chi^2` keeps a spectrum that the templates cannot
+match exactly from collecting spurious elements.
 
-Those that still get through are flagged ``tentative``: an element added
-while the fit was still poor (reduced chi-squared above
-``mismatch_chi2``) that lowers chi-squared by less than
-``tentative_fraction`` of the first element's improvement. These are
-mostly the leftovers of a strong element's imperfect fit (Rh, Dy and Os
-after In, whose 1.46 eV dip is next to Rh's 1.26 eV one).
+An element is flagged ``tentative`` when it was added while the fit was
+still poor (reduced :math:`\chi^2` above ``mismatch_chi2``) and lowers
+:math:`\chi^2` by less than ``tentative_fraction`` of the first element's
+improvement. These are usually the leftovers of a stronger element's
+imperfect fit.
 
 Limitations:
 
-- Elements without resonances between 1 and 500 eV (Fe, Ni, O, Si) go
-  into the baseline and cannot be found.
-- An element with few dips can be mistaken for another (the Cu standard,
-  with about one dip below 500 eV, comes out as Ba).
+- An element with few dips in range can be mistaken for another.
 - The greedy order matters when two elements share a dip: the first one
   chosen takes it.
-- The amounts ``k_j`` are rough, because the broadening of the templates
-  is not exact; use the search to say which elements, not how much.
+- The amounts :math:`k_j` are rough; use this search to say which
+  elements, not their relative amounts.
 
-The spectrum must be on the true energy axis: find the run's scale with
-:mod:`nrti_analysis.analysis.energy_calibration` first (this module's command
-line does).
-
-Example::
-
-    pixi run python -m nrti_analysis.analysis.element_search \\
-        --segmentation regions.npz
+The spectrum must be on the true energy axis (see
+:mod:`nrti_analysis.analysis.energy_calibration`). From the command line,
+the search is ``nrti-classify --fit``.
 """
 
 from __future__ import annotations

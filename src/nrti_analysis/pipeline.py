@@ -1,12 +1,12 @@
 """Run the whole analysis of an imaging run from a script.
 
 :class:`NRTIAnalysis` takes every setting at once, and :meth:`NRTIAnalysis.run`
-segments the image into sections, optionally puts the energy axis right,
+segments the image into sections, optionally corrects the energy axis,
 and identifies the elements of each section. There are two ways of
 identifying them, which do the same job independently and can be used on
 their own or together:
 
-- the **CNN** (``cnn_model=``): a network trained by ``scripts/train_cnn.py``;
+- the **CNN** (``cnn_model=``): a network trained on simulated ENDF spectra;
 - the **fit** (``fit=True``): a greedy fit of the ENDF cross-section
   templates of every candidate element, adding the element that improves
   the fit most until none improves it significantly.
@@ -45,9 +45,9 @@ The sample and empty runs can be files, Mantid workspaces, or the names of
 workspaces in Mantid (e.g. in Workbench). A run that is already divided by
 its empty run is given as ``normalised=`` instead.
 
-The CNN needs PyTorch (the ``ml`` pixi environment). Calibration and the fit
-use the ENDF database alone (downloaded on first use), with templates made on
-the run's own energy bins.
+The CNN needs PyTorch and safetensors. Calibration and the fit use the ENDF
+database (downloaded on first use), with templates made on the run's own
+energy bins.
 """
 
 from __future__ import annotations
@@ -119,8 +119,12 @@ class NRTIAnalysis:
         empty: The empty (open-beam) run, given the same way.
         normalised: A run already divided by its empty run, with its
             uncertainties: a file, or a workspace or its name.
-        sample_key: The array to use from a sample ``.npz``.
-        empty_key: The array to use from an empty ``.npz``.
+        sample_key: When ``sample`` is a ``.npz`` file (which holds several
+            named arrays), the name of the array with the sample counts.
+            An array named ``x`` or ``x_bins`` in the same file is used as
+            the energy bin edges (meV). Not needed for any other kind of
+            input.
+        empty_key: The same as ``sample_key``, for the empty run.
         x_bins: The energy bin edges (meV), when the runs are arrays.
         shape: The detector rows and columns, when it cannot be read from
             the run. A square detector is assumed otherwise.
@@ -147,8 +151,8 @@ class NRTIAnalysis:
     Attributes:
         calibrate: Find the run's true flight path from where its dips
             fall, and move the spectra to the true energy axis.
-        flight_path: The true flight path (m), when it is known (e.g.
-            from the nGEM position log). Not with ``calibrate``.
+        flight_path: The true flight path (m), when it is known. Not with
+            ``calibrate``.
         used_flight_path: The flight path (m) the run was converted to
             energy with.
         flight_path_range: The plausible true flight paths (m) searched
@@ -161,9 +165,9 @@ class NRTIAnalysis:
     **CNN** (runs in :meth:`run` when ``cnn_model`` is given)
 
     Attributes:
-        cnn_model: The trained network (``.safetensors``, or an older
-            ``.pt``) from ``scripts/train_cnn.py``, or ``"default"`` for the
-            network shipped with the package.
+        cnn_model: The trained network (a ``.safetensors`` file, or an
+            older ``.pt``), or ``"default"`` for the network shipped with
+            the package.
         cnn_threshold: The probability above which a multi-label network calls
             an element present: one value, one per class, or a ``.npy`` file
             of per-class thresholds. By default the thresholds saved with
@@ -276,7 +280,7 @@ class NRTIAnalysis:
         """A copy with some settings changed, to re-run a step with them.
 
         The copy shares the loaded network and the built ENDF templates, so
-        it does not load or build them again (``dataclasses.replace`` would).
+        it does not load or build them again.
 
         Raises:
             TypeError: If a setting does not exist.

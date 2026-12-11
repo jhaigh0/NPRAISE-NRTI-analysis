@@ -1,4 +1,4 @@
-"""Find the ENDF/B-VIII.0 neutron library, downloading it on first use.
+"""Finds the ENDF/B-VIII.0 neutron library, downloading it on first use.
 
 Only the ``neutrons`` sublibrary of ENDF/B-VIII.0 is read. It is not shipped
 with the package (it is 1.2 GB unpacked); :func:`database_root` looks for it
@@ -6,8 +6,8 @@ in this order:
 
 1. the folder in the ``NRTI_ENDF_DIR`` environment variable, e.g. a copy
    shared by everyone on a machine;
-2. the current folder and the folders above it (a copy next to a checkout
-   of the repository, as in development);
+2. a folder named ``ENDF...`` in the current folder or one above it (as
+   in development, next to a checkout of the repository);
 3. the user's data folder (:func:`nrti_analysis.paths.data_dir`), where it is
    downloaded to;
 

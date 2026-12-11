@@ -1,6 +1,6 @@
 """Find the regions of an image whose transmission spectra are distinct.
 
-An imaging run is a pair: a sample run and an empty (open-beam) run, each
+A run is a pair: a sample run and an empty run, each
 with a spectrum of counts for every pixel. The detector sees three kinds
 of area:
 
@@ -11,38 +11,22 @@ of area:
 
 This module finds those areas and sums the counts of each one, so that
 each region's transmission can be handed to the identification step
-(:mod:`nrti_analysis.analysis.fit_abundances` or
-:mod:`nrti_analysis.analysis.fit_endf`).
-
-Why not plain NMF on the normalised data
------------------------------------------
-With about 50 counts per pixel per bin, the noise in one pixel's
-transmission is large compared with the differences between materials,
-and most bins carry no difference at all. Squared-error NMF on the
-normalised data weights every bin and pixel equally, so the dark pixels,
-whose ratios are very noisy, dominate the loss. That is why cropping to
-the bright middle helped. Here the noise is modelled from the counts, and
-the number of components is read off from how far the data rise above
-it.
+(the CNN or the fit, see :class:`nrti_analysis.NRTIAnalysis`).
 
 The method
 ----------
 1. **Beam.** The beam footprint is found from the empty run alone, by an
    Otsu threshold on the log of each pixel's integrated counts. Pixels
    outside it are labelled :data:`DARK`.
-2. **Noise model.** For a given transmission ``T``, a pixel's sample
-   counts out of the total ``n = S + O`` in a bin are binomial, with
-   ``p = T / (1 + T)``. The unknown flux drops out. Each pixel's residual
+2. **Noise model.** For a given transmission :math:`T`, a pixel's sample
+   counts out of the total :math:`n = S + O` in a bin are binomial, with
+   :math:`p = T / (1 + T)`. The flux drops out. Each pixel's residual
    from the transmission of the whole beam is whitened with this model, so
-   pure noise has unit variance. A pixel's broadband level is kept: for
-   the Gd-Ta foils it is the strongest difference there is (the 1/v
-   absorption of Gd), and dividing it out drops the Gd from ten times the
-   noise to the noise edge.
+   pure noise has unit variance. A pixel's broadband level is kept.
 3. **Signal directions.** The whitened residuals of pooled pixels
    (``pool x pool`` blocks) are decomposed with an SVD. Directions whose
    eigenvalue is above the Marchenko-Pastur edge (the largest eigenvalue
-   pure noise can give) are real structure. Their number is found from the
-   data and is not a tuning parameter.
+   pure noise can give) are real structure.
 4. **Scores.** Every full-resolution pixel's whitened residual is
    projected onto those few directions. This sums the evidence of hundreds
    of bins into a handful of numbers per pixel. The score maps are then
@@ -59,11 +43,10 @@ The method
 6. **Merging.** The summed spectra of every pair of regions are compared
    with a chi-squared test. Regions whose spectra are statistically the
    same, or the same material at a different thickness, are merged,
-   closest pair first. The thickness test allows for the diffuse
-   background of the detector, which fills in the black resonances where
-   the flux is low and would otherwise split a foil into a core and a rim. This is what defines "distinct":
-   two regions survive only if their summed spectra differ by more than
-   the noise allows, so over-splitting by the clustering is undone.
+   closest pair first. The thickness test allows for the detector's
+   diffuse background, which fills in black resonances where the flux is
+   low. Two regions survive only if their summed spectra differ by more
+   than the noise allows.
 7. **Spectra.** Each region is eroded by a pixel, so that pixels blurred
    across a boundary do not mix the spectra. The counts of each run are
    then summed over the region and divided, which gives an unbiased
@@ -77,12 +60,11 @@ Example::
 
 or, from the command line::
 
-    pixi run python -m nrti_analysis.analysis.segmentation \\
-        --sample sample.nxs --empty empty.nxs --output regions.npz \\
+    nrti-segment --sample sample.nxs --empty empty.nxs --output regions.npz \\
         --plot regions.png
 
 The saved file holds ``spectra_samples`` and ``x_bins``, so it can be
-given straight to ``fit_abundances --input``.
+given straight to ``nrti-classify --segmentation``.
 """
 
 from __future__ import annotations
@@ -112,7 +94,7 @@ _TINY = 1.0e-12
 
 @dataclass
 class SegmentationConfig:
-    """The settings of :func:`segment`.
+    r"""The settings of :func:`segment`.
 
     Attributes:
         energy_binning: The number of adjacent energy bins combined while
@@ -133,7 +115,8 @@ class SegmentationConfig:
             nearest neighbouring region.
         merge_sigma: Two regions are merged when the chi-squared per
             degree of freedom of the difference between their spectra is
-            less than ``1 + merge_sigma * sqrt(2 / dof)``.
+            less than :math:`1 + \sigma \sqrt{2 / \nu}`, with :math:`\sigma`
+            this value and :math:`\nu` the degrees of freedom.
         open_beam_sigma: How many standard deviations below its running
             median a bin must fall to count as a dip (:func:`has_dips`). A
             region with no dips is open beam.
@@ -151,10 +134,8 @@ class SegmentationConfig:
             fraction of the beam's median are the penumbra, and are
             labelled :data:`BOUNDARY`. 0 turns it off.
         pixel_scale: Whether to divide out each pixel's broadband level
-            before looking for differences. Off by default, because the
-            level is the strongest signature of a broadly absorbing
-            material; turn it on only if the beam profile changed between
-            the sample and empty runs.
+            before looking for differences. Turn it on only if the beam
+            profile changed between the sample and empty runs.
         max_background: The largest fraction of background allowed by the
             merge test (see :func:`compare_thickness`). A region that is
             another plus up to this share of open beam is merged with it,
@@ -1427,9 +1408,7 @@ def segment(
             is not given.
         config: The settings. The defaults suit the nGEM.
         exposure: The exposure of the sample run relative to the empty
-            run (the ratio of their good frames or proton charges). It
-            scales the transmissions, which matters only for the thickness
-            test and the final spectra.
+            run (the ratio of their good frames or proton charges).
 
     Returns:
         The segmentation.
@@ -1685,18 +1664,15 @@ def segment_normalised(
 def segmentation_arrays(result: Segmentation, x_bins: np.ndarray) -> dict:
     """The regions and their spectra as named arrays.
 
-    These are the arrays :func:`save_segmentation` writes: ``spectra_samples``
-    (one transmission per region) and ``x_bins``, which is what
-    ``fit_abundances --input`` reads, along with the uncertainties, the label
-    image and the diagnostics. They also hold ``sections`` (the region naming
-    each section), ``section_of_region`` (the section each region belongs to)
-    and ``mixture_of_region`` (for each region, its weights as a mix of the
+    These are the arrays :func:`save_segmentation` writes, and that the CNN
+    and the fit read: ``spectra_samples`` (one transmission per region),
+    ``spectra_uncertainties``, ``x_bins``, the label image and the
+    diagnostics. They also hold ``sections`` (the region naming each
+    section), ``section_of_region`` (the section each region belongs to) and
+    ``mixture_of_region`` (for each region, its weights as a mix of the
     others, all zero if it is not one). When the pixels were mapped they hold
     ``fractions`` and ``fraction_uncertainties`` (rows, cols, sections),
     ``pixel_chi2`` and the full-resolution ``section_labels``.
-
-    The classification and the element search read these, from a file or
-    straight from this dict (:func:`load_sections`).
     """
     n = result.n_regions
     section_of_region = np.full(n, -1, dtype=int)
@@ -2013,10 +1989,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         "time of flight to energy.",
     )
     parser.add_argument(
-        "--sample-key", default=None, help="The array to use from a sample .npz."
+        "--sample-key",
+        default=None,
+        help="When --sample is a .npz file (which holds several named arrays), the "
+        "name of the array with the sample counts. Not needed for .nxs files.",
     )
     parser.add_argument(
-        "--empty-key", default=None, help="The array to use from an empty .npz."
+        "--empty-key",
+        default=None,
+        help="The same as --sample-key, for the empty run.",
     )
     parser.add_argument(
         "--shape", type=int, nargs=2, default=None, help="Detector rows and columns."

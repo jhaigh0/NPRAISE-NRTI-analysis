@@ -1,4 +1,4 @@
-"""Where the package keeps its data and caches.
+r"""Where the package keeps its data and caches.
 
 The installed package may not be writable (e.g. in a shared conda
 environment), so nothing is written next to the code. Data that is
@@ -6,12 +6,12 @@ downloaded once (the ENDF database) goes in the user's data folder, and
 results that are only kept to save time (templates, broadening matrices)
 go in the user's cache folder:
 
-========  =====================================  ===============================
-          Windows                                Linux (macOS: ~/Library/...)
-========  =====================================  ===============================
-data      ``%LOCALAPPDATA%\\nrti-analysis``        ``~/.local/share/nrti-analysis``
-cache     ``%LOCALAPPDATA%\\nrti-analysis\\cache``  ``~/.cache/nrti-analysis``
-========  =====================================  ===============================
+========  ========================================  ================================
+          Windows                                   Linux (macOS: ~/Library/...)
+========  ========================================  ================================
+data      ``%LOCALAPPDATA%\nrti-analysis``          ``~/.local/share/nrti-analysis``
+cache     ``%LOCALAPPDATA%\nrti-analysis\cache``    ``~/.cache/nrti-analysis``
+========  ========================================  ================================
 
 ``NRTI_DATA_DIR`` and ``NRTI_CACHE_DIR`` move them (the XDG variables are
 honoured on Linux too). The caches can be deleted at any time.

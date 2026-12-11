@@ -2,17 +2,14 @@
 
 An element is a candidate when some sample of it, at most
 :data:`MAX_DENSITY` atoms per barn thick, would give the run's spectrum a
-shape that is clearly not flat. This is the test
-:meth:`~nrti_analysis.analysis.synthesize.SyntheticGenerator.visible_density_range`
-makes. A dip inside the range counts, and so does the wing of a strong
-resonance outside it, which is how Ti, Cr and Ni are seen between 1 and
-500 eV although their resonances are at a few keV.
+shape that is clearly not flat. A dip inside the range counts, and so does
+the wing of a strong resonance outside it.
 
 Working out the ENDF cross-sections over a wide range takes minutes, so they
-are worked out once, by ``scripts/build_visibility_table.py``, and shipped
-as a table (:data:`TABLE_PATH`) of every element's cross-section as the
-instrument sees it, on 0.5 % bins from 0.1 eV to 20 keV. Looking a range up
-in it takes about a second.
+are worked out once, before each release, and shipped as a table
+(:data:`TABLE_PATH`) of every element's cross-section as the instrument sees
+it, on 0.5 % bins from 0.1 eV to 20 keV. Looking a range up in it takes
+about a second.
 
 The elements in the table are those with a natural abundance, less the
 noble gases (which are not found in solid samples) and the elements with no
@@ -98,7 +95,7 @@ def visible_elements(
     max_density: float = MAX_DENSITY,
     sigma: float = SIGMA,
     counts: float = COUNTS,
-    table: str | Path = TABLE_PATH,
+    table: str | Path | None = None,
     flux: str | Path | None = None,
 ) -> list[str]:
     """The elements that could be seen in a run covering ``low`` to ``high`` eV.
@@ -111,7 +108,8 @@ def visible_elements(
             must reach.
         counts: The counts per bin at the median of the flux, before the
             sample absorbs anything.
-        table: The table of cross-sections.
+        table: The table of cross-sections. The shipped one
+            (:data:`TABLE_PATH`) is used by default.
         flux: The empty-beam run that gives the shape of the flux, as in
             :func:`~nrti_analysis.analysis.synthesize.load_flux`. The
             shipped one is used by default.
@@ -126,7 +124,7 @@ def visible_elements(
 
     if not 0.0 < low < high:
         raise ValueError("The energy range must be positive and increasing.")
-    symbols, edges, cross_section = _table(str(table))
+    symbols, edges, cross_section = _table(str(table or TABLE_PATH))
     centres = np.sqrt(edges[1:] * edges[:-1])
     keep = (centres >= low) & (centres <= high)
     if np.count_nonzero(keep) < 3:
@@ -146,14 +144,15 @@ def visible_elements(
     return found
 
 
-def candidates_for(x_bins: np.ndarray, *, table: str | Path = TABLE_PATH) -> list[str]:
+def candidates_for(x_bins: np.ndarray, *, table: str | Path | None = None) -> list[str]:
     """The candidate elements of a run, from the energies its bins cover.
 
     The part of the run outside the table is left out of the test.
 
     Args:
         x_bins: The edges of the run's energy bins, in meV.
-        table: The table of cross-sections.
+        table: The table of cross-sections. The shipped one
+            (:data:`TABLE_PATH`) is used by default.
 
     Returns:
         The elements that could be seen in the run, in order of atomic
@@ -161,7 +160,7 @@ def candidates_for(x_bins: np.ndarray, *, table: str | Path = TABLE_PATH) -> lis
     """
     edges = np.asarray(x_bins, dtype=float) / 1000.0
     centres = np.sqrt(edges[1:] * edges[:-1])
-    _, table_edges, _ = _table(str(table))
+    _, table_edges, _ = _table(str(table or TABLE_PATH))
     low = max(float(centres.min()), float(table_edges[0]))
     high = min(float(centres.max()), float(table_edges[-1]))
     return visible_elements(low, high, table=table)
