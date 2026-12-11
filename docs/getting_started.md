@@ -33,9 +33,28 @@ is needed, or ahead of time with:
 nrti-download-endf
 ```
 
-To use a copy that is already on the machine, set `NRTI_ENDF_DIR` to its
-folder. See {mod}`~nrti_analysis.endf_data.download` for where it is looked
-for.
+### Where the ENDF database is
+
+The database is looked for in this order:
+
+1. the folder in the `NRTI_ENDF_DIR` environment variable, for example a
+   copy shared by everyone on a machine;
+2. a folder named `ENDF...` in the current folder or one above it;
+3. the user's data folder, where it is downloaded to.
+
+When none has it, it is downloaded from the NNDC to the user's data folder,
+and checked against a pinned SHA-256. Set `NRTI_ENDF_DOWNLOAD=0` to get an
+error instead, for example on a machine without internet access.
+
+### Data and cache folders
+
+| Folder | Windows | Linux | Moved by |
+|---|---|---|---|
+| Data (the database) | `%LOCALAPPDATA%\nrti-analysis` | `~/.local/share/nrti-analysis` | `NRTI_DATA_DIR` |
+| Cache | `%LOCALAPPDATA%\nrti-analysis\cache` | `~/.cache/nrti-analysis` | `NRTI_CACHE_DIR` |
+
+The cache holds the ENDF templates and broadening matrices, which are slow
+to make. It can be deleted at any time.
 
 ## Next steps
 

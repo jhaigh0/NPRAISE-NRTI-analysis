@@ -1,6 +1,6 @@
 # Synthetic spectra from the ENDF cross-sections
 
-A summary of [`src/nrti_analysis/analysis/synthesize.py`](../src/nrti_analysis/analysis/synthesize.py):
+A summary of [`src/nrti_analysis/analysis/synthesize.py`](../../src/nrti_analysis/analysis/synthesize.py):
 what it generates, how, and what it is for.
 
 ---
@@ -29,7 +29,7 @@ T(E) = R ⊗ exp(-Σᵢ Nᵢ σ̃ᵢ(E))
 ```
 
 where `R` is the resolution of the instrument. The physics lives in
-[`forward_model.py`](../src/nrti_analysis/analysis/forward_model.py).
+[`forward_model.py`](../../src/nrti_analysis/analysis/forward_model.py).
 
 The resolution acts on the **transmission**, not on the cross-section.
 Each neutron in a time bin is transmitted with the probability for its
@@ -45,7 +45,7 @@ The synthetic spectrum is that transmission, scaled to the brightness
 of the element, with a background floor and the noise of the
 measurement. The noise follows the shape of the neutron flux, taken
 from the empty-beam run 26225
-([`open_beam_flux.npz`](../src/nrti_analysis/analysis/open_beam_flux.npz)),
+([`open_beam_flux.npz`](../../src/nrti_analysis/analysis/open_beam_flux.npz)),
 which falls by a factor of about twenty from 1 eV to 500 eV, and both
 the sample and the empty-beam runs are Poisson counts.
 
@@ -57,11 +57,12 @@ rather than like the cross-sections:
 * the **brightness** of each spectrum is taken from the measured data,
   so the synthetic spectra sit at the same level as the real ones.
 
-> [!IMPORTANT]
-> The input to a classifier must be the **transmission**, not the
-> cross-section. A cross-section is a peak and a measurement is a dip,
-> so correlating them directly gives **-0.7 to -0.98**. Through the
-> transmission law the correlation is **+0.98 to +0.998**.
+:::{important}
+The input to a classifier must be the **transmission**, not the
+cross-section. A cross-section is a peak and a measurement is a dip,
+so correlating them directly gives **-0.7 to -0.98**. Through the
+transmission law the correlation is **+0.98 to +0.998**.
+:::
 
 ---
 
@@ -166,10 +167,11 @@ compares against the library directly rather than learning a decision
 boundary. So the physics-based fit in `fit_endf.py` can recognise an
 element it was never trained on, and a learned classifier cannot.
 
-> [!WARNING]
-> A network trained on synthetic data **cannot** identify an element it
-> was not trained on. This is fatal for the real use case, which is to
-> identify the composition of an **unknown** sample.
+:::{warning}
+A network trained on synthetic data **cannot** identify an element it
+was not trained on. This is fatal for the real use case, which is to
+identify the composition of an **unknown** sample.
+:::
 
 ---
 
@@ -201,13 +203,14 @@ smoothed with a running median and added back onto the model.
 
 It works, but it must be used carefully:
 
-> [!CAUTION]
-> The correction is derived from the measured spectrum of the element,
-> so the synthetic spectra of that element carry the shape of its own
-> measurement. It is a calibration tool for generating data for
-> mixtures and for elements that are **not** measured, and it must not
-> be used to score how well a classifier identifies the measured
-> standard it was derived from.
+:::{caution}
+The correction is derived from the measured spectrum of the element,
+so the synthetic spectra of that element carry the shape of its own
+measurement. It is a calibration tool for generating data for
+mixtures and for elements that are **not** measured, and it must not
+be used to score how well a classifier identifies the measured
+standard it was derived from.
+:::
 
 It is off by default. Turn it on with `--correction-window 61`.
 
@@ -256,14 +259,15 @@ the number of epochs. The best configuration was a pool of 64 bins and
 a weight decay of 1e-2, which gave 0.857 on the measured standards
 against 0.714 for the original pool of 16.
 
-> [!NOTE]
-> The honest conclusion is that **the CNN is not the bottleneck and is
-> not the right tool for this problem**. The physics-based fit in
-> `fit_endf.py` already does the job, it is interpretable, and it can
-> recognise an element it was never trained on. The synthetic data
-> generator is still worth having, because it is reusable for the
-> dictionary method and it scales to elements that have never been
-> measured.
+:::{note}
+The honest conclusion is that **the CNN is not the bottleneck and is
+not the right tool for this problem**. The physics-based fit in
+`fit_endf.py` already does the job, it is interpretable, and it can
+recognise an element it was never trained on. The synthetic data
+generator is still worth having, because it is reusable for the
+dictionary method and it scales to elements that have never been
+measured.
+:::
 
 ### The features matter more than the architecture
 

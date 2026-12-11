@@ -60,7 +60,7 @@ counts over each:
 5. Each section's counts are summed into a transmission spectrum with its
    uncertainty. The section without resonance dips is marked as open beam.
 
-See {mod}`~nrti_analysis.analysis.segmentation` for the details.
+See [Segmentation](methods/segmentation.md) for the details.
 
 ## Finding the energy scale
 
@@ -80,7 +80,8 @@ $$
 {meth}`~nrti_analysis.NRTIAnalysis.calibrate_energy` finds $s$ by sliding
 each section's spectrum along the energy axis and fitting it with the ENDF
 transmission of each candidate element at every trial scale; the dips line
-up best at the true one.
+up best at the true one. See
+[Energy calibration and candidates](methods/calibration.md).
 
 ## The CNN
 
@@ -107,7 +108,8 @@ divided by its median first, so only its shape is used.
 
 The network reads the spectrum on the energy bins it was trained on, so a
 run must be binned the same way, and it was trained on true energies, so
-the spectra are moved onto the calibrated energy axis first.
+the spectra are moved onto the calibrated energy axis first. See
+[The CNN](methods/cnn.md).
 
 ## The fit
 
@@ -129,3 +131,4 @@ times the reduced $\chi^2$ (at least 1), with $\sigma = 5$ by default.
 Unlike the CNN, the fit needs no training and tries every candidate
 element, so it can find an element nobody expected, and it works on any
 binning. It is slower, and two elements that share a dip can be confused.
+See [The fit](methods/fit.md).

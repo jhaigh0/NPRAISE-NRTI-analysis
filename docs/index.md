@@ -21,20 +21,24 @@ See [Getting started](getting_started.md) to install it, and the worked
 examples for what it finds.
 
 ```{toctree}
-:maxdepth: 2
-:caption: Contents
+:maxdepth: 1
+:caption: Using it
 
 getting_started
-overview
+examples/python
+examples/steps
+examples/command_line
 ```
 
 ```{toctree}
 :maxdepth: 1
-:caption: Worked examples
+:caption: How it works
 
-examples/python
-examples/steps
-examples/command_line
+overview
+methods/segmentation
+methods/calibration
+methods/fit
+methods/cnn
 ```
 
 ```{toctree}
@@ -42,12 +46,21 @@ examples/command_line
 :caption: Reference
 
 api/index
+developing
 ```
 
 ```{toctree}
 :maxdepth: 1
-:caption: Notes
+:caption: Research notes
 
-fit_endf
-synthetic_data
+notes/index
+notes/segmentation
+notes/dictionary
+notes/endf_database
+notes/fitting_endf
+notes/fit_endf
+notes/synthetic
+notes/synthetic_data
+notes/cnn_training
+notes/element_search
 ```

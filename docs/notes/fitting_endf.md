@@ -1,0 +1,868 @@
+# Fitting a region against the ENDF database
+
+`src/nrti_analysis/analysis/fit_endf.py` fits a measured region against the
+cross-sections of a list of elements, without needing a dictionary of
+measured spectra at all. It is the theoretical counterpart of
+`fit_abundances.py`.
+
+> See [`fit_endf.md`](fit_endf.md) for a full description of
+> how the fit works: the model, the optimisation, the four fit routes, and
+> the two scale-related subtleties that the fit has to get right.
+
+The model is the transmission law
+
+````text
+T(E) = a * exp(-sum_i c_i * sigma_i(E))
+````
+
+where `sigma_i` is the reconstructed cross-section of element `i`, `c_i`
+is its areal density, and `a` is an overall amplitude that puts the model
+on the same scale as the measured profile (see
+[The scale of the model](#the-scale-of-the-model-the-fitted-amplitude)).
+The fit is a non-negative least squares fit of this model to the measured
+transmission, with the templates broadened by the **measured** resolution
+of the instrument. The resolution is not fitted; see
+[the resolution is measured, not fitted](#the-resolution-is-measured-not-fitted).
+
+**The fit needs only a profile and an energy grid.** It does not need a
+dictionary: the dictionary is just one way of holding the measured
+regions, and it is the *measured dictionary* route that needs one.
+
+```python
+import numpy as np
+
+from nrti_analysis.analysis.fit_endf import fit_region
+from nrti_analysis.endf_data.templates import build_fine_templates
+
+# A profile is one transmission spectrum, and the energies are the bin
+# centres in eV.
+energies = np.sqrt(x_bins[:-1] * x_bins[1:]) / 1000.0
+templates = build_fine_templates(["Ag", "Au", "In", "Zn", "Cu", "Nb", "Fe"], energies)
+
+result = fit_region(
+    profile,
+    ["Ag", "Au", "In", "Zn", "Cu", "Nb", "Fe"],
+    energies=energies,
+    templates=templates,
+)
+print(result.dominant)             # 'Cu'
+print(dict(zip(result.symbols, result.fractions)))
+```
+
+From the command line, a raw selection workspace can be fitted directly:
+
+````bash
+python -m nrti_analysis.analysis.fit_endf \
+    --workspace "path/to/Havar_5foils_div_Empty_normMonitor_selection.nxs=Havar/Havar_5foils" \
+    --elements Co Cr Ni W Mo Mn Fe \
+    --output endf_fits.csv
+````
+
+The name after the `=` is the name of the region, and it is used to look
+the metadata and the known composition up. `--l2` may be given more than
+once, and the profiles of the conversions are averaged.
+
+The regions of a dictionary can be fitted instead, which is convenient
+when the dictionary has already been built:
+
+````bash
+python -m nrti_analysis.analysis.fit_endf \
+    --dictionary dictionary_all_elements.npz \
+    --elements Ag Au In Zn Cu Nb Fe \
+    --exclude-background \
+    --output endf_fits.csv
+````
+
+Use `--region` to fit only some of the regions, and `--output` to write the
+results to a CSV file. The CSV holds the dominant element, the residual, the
+fitted broadening, and the fraction, areal density and correlation of each
+element.
+
+:::{note}
+The templates are cached on disk in the user's cache folder (see
+[where the ENDF database is](../getting_started.md#where-the-endf-database-is)), so only the first run is slow.
+Building the templates for all seven elements takes about fifteen seconds;
+a cached run takes about a tenth of a second.
+:::
+
+:::{note}
+The **fractions** are the shares of the modelled optical thickness, not
+the shares of the areal density. The elements have very different
+cross-section magnitudes, so an element with a small cross-section needs a
+large areal density to make the same dip. The areal densities are
+reported separately.
+:::
+
+:::{important}
+The cross-sections are evaluated on a grid **sixty times finer** than the
+measurement grid, and are sampled back onto it after the broadening. This
+matters: the measurement grid has a step of about 0.5 %, which is 1.15 eV
+at 230 eV, and that undersamples the narrow resonances. Measured on the
+real grid, natural copper peaks at 80.8 barns on the fine grid but only
+51.0 barns when it is evaluated on the measurement grid, and the niobium
+resonance at 378 eV loses a factor of 2.3 (2147 barns down to 924). Use
+`build_fine_templates` rather than `build_templates` when the templates
+are to be compared with a measured spectrum.
+:::
+
+## Identifying the measured regions
+
+Fitting every measured region of the dictionary against the local ENDF
+database gives the correct element for six of the seven regions:
+
+| Region | Dominant | Fraction |
+| --- | --- | --- |
+| `Ag/Ag` | Ag | 0.976 |
+| `Au/Au_1foil` | Au | 0.985 |
+| `In/In` | In | 0.997 |
+| `Zn/Zn` | Zn | 0.849 |
+| `Cu/Cu` | Cu | 0.940 |
+| `Nb/Nb_disk_right` | Nb | 0.964 |
+| `Fe/Fe_7f` | Ag | 0.584 |
+
+The iron region is the one that was already known to hold only noise, so
+there is nothing there for the fit to find.
+
+## Multi-element standards
+
+The same fit can be applied to the multi-element standards. The Havar
+standard is a Co/Cr/Ni/W/Mo/Mn/C/Be/Fe alloy, and the SrTiO standard is
+strontium titanate. Their selection workspaces are not part of the
+single-element dictionary, so they are fitted directly:
+
+````python
+import numpy as np
+from pathlib import Path
+from mantid.simpleapi import Load
+
+from nrti_analysis.loading.load_and_normalise import convert_TOF_to_energy
+from nrti_analysis.analysis.fit_endf import fit_region
+from nrti_analysis.endf_data.templates import build_templates
+
+base = Path("../NPRAISE - standards/NPRAISE - standards/Normalised nGEM data/2Dmaps")
+workspace = Load(
+    str(base / "Havar/Havar_5foils_div_Empty_normMonitor_selection.nxs"),
+    OutputWorkspace="Havar_selection",
+    StoreInADS=False,
+)
+
+profiles = []
+for l2 in [0.62, 0.63, 0.64, 0.65]:
+    converted = convert_TOF_to_energy(workspace, l2=l2, output_name=f"havar_{l2:g}")
+    profiles.append(converted.extractY().mean(axis=0))
+    x_bins = converted.readX(0).copy()
+
+profile = np.mean(profiles, axis=0)
+energies = np.sqrt(x_bins[:-1] * x_bins[1:]) / 1000.0
+elements = ["Co", "Cr", "Ni", "W", "Mo", "Mn", "C", "Be", "Fe"]
+templates = build_templates(elements, energies)
+
+result = fit_region(profile, elements, templates=templates)
+print(result.dominant)          # 'Co'
+print(result.excluded)          # ['C', 'Be']
+````
+
+The result for Havar is:
+
+| Element | Fitted mass % | Wikipedia mass % |
+| --- | --- | --- |
+| Co | 87.4 | 42.0 |
+| W | 6.1 | 2.7 |
+| Mo | 3.3 | 2.2 |
+| Mn | 3.2 | 1.6 |
+| Cr | 0.0 | 19.5 |
+| Ni | 0.0 | 12.7 |
+| Fe | 0.0 | 19.05 |
+| C | not identifiable | 0.2 |
+| Be | not identifiable | 0.05 |
+
+Cobalt is found, and it dominates because the **Co-59 resonance at 132 eV is
+very wide** (Γt = 5.74 eV), so it produces the broad absorption band that
+peaks at ~130 eV in the measured profile.
+
+The other elements are not found because **they have no resolved resonances
+between 1 and 500 eV**. Chromium, nickel and iron have only a smooth
+continuum there (about 2.1, 0.75 and 0.67 barns, nearly flat), and their
+templates are too similar to each other to be told apart. Carbon and
+beryllium have a cross-section of exactly zero, so they carry no information
+at all; the fit leaves them out and reports them separately.
+
+The same applies to SrTiO: the **Sr resonance at 3.52 eV** matches the
+observed dip at 3.52 eV exactly, so strontium is found, but titanium has no
+resonances in this range and oxygen has a zero cross-section.
+
+## Saturated dips
+
+A deep dip does not reach zero transmission: it is limited by the background
+and by the detector, so it flattens out at some level above zero. The fit
+therefore has a floor term,
+
+````text
+T(E) = floor + (1 - floor) * exp(-sum_i c_i * sigma_i(E))
+````
+
+The floor is estimated from the profile: it is the smallest transmission,
+but only when the bottom of the dip is genuinely flat, so that a sharp
+unsaturated dip is not mistaken for a saturated one. It can also be set
+explicitly with the `floor` argument or the `--floor` option.
+
+The result carries a `saturated` flag, which is set when the floor is
+non-zero. **When the dip is saturated, the depth of the dip carries no
+information about the amount of material**, so the fitted abundances are
+not quantitative. Only the wings of the dip, where the transmission is
+still well above the floor, carry the amplitude information.
+
+There are three ways to deal with this, in increasing order of reliability.
+
+**Leave the saturated bins out.** The `unsaturated_only` argument (the
+`--unsaturated-only` option) leaves out the bins that are pinned at the
+floor, and fits only the wings. The result reports how many bins were used
+in `unsaturated_bins`.
+
+**Fit the resonances and the continuum separately.** The `separate_continuum`
+argument (the `--separate-continuum` option) splits each cross-section into
+its narrow resonances and its smooth continuum, and fits them with separate
+coefficients. This is because the wings of a resonance look exactly like a
+continuum, so when the two are fitted together the amplitude of the
+resonance trades off against the continuum. The result then reports
+`resonance_areal_densities` and `continuum_areal_densities` separately.
+
+**Constrain the composition.** The `fixed_composition` argument (the
+`--composition` option) holds the composition of the sample fixed and fits
+only the overall amount of material. This is the most reliable of the three,
+because the shape of the dip is then fixed and only its amplitude is
+fitted, so the saturated bottom cannot bias the answer.
+
+:::{important}
+The Havar Co dip is saturated: the profile bottoms out at a transmission
+of 0.0405 over 119–144 eV, and the Co resonance implies a peak optical
+thickness of about 96, far above the 3.2 that the measurement can
+resolve. The 87 % cobalt figure from a free fit is therefore **not** a
+measurement of the cobalt content.
+
+With the composition held fixed at the known values, the fit recovers
+the cobalt areal density exactly: **N·t_Co = 0.007140** atoms per barn,
+against 0.007140 from the reference fit. The total areal density comes
+out at 0.017152 against 0.01715. The free fit gives 0.007676, which is
+7.5 % high.
+
+The resonance-plus-continuum split is *not* the answer here. It is
+unbiased on synthetic data, but on the real Havar data it is 32 % off,
+because the measured band is about four times broader than the ENDF
+cobalt resonance. The split model has a genuine degeneracy that the
+free fit exploits.
+:::
+
+## The scale of the model: the fitted amplitude
+
+The measured profile is a transmission that has been divided by its
+median, so that it is one where the sample does not absorb. The model
+above has no such division, so its continuum sits below one, and a fit
+that compares the two directly has to shrink the optical thickness to
+bring the continuum of the model up to the continuum of the data. That
+shrinks every component of the fit, including the resonances, and the
+fitted areal densities come out far too small.
+
+The fit therefore carries an overall amplitude,
+
+````text
+T(E) = floor + (1 - floor) * a * exp(-sum_i c_i * sigma_i(E))
+````
+
+where `a` is fitted alongside the areal densities. The amplitude absorbs
+the difference between the scale of the model and the scale of the data,
+so the abundances are not distorted by it. The fitted value is reported as
+`result.amplitude`.
+
+:::{important}
+This matters a great deal in practice. With the amplitude missing, every
+fitted areal density came out far too small, and the error was a pure
+scale error rather than noise. The size of the error grows with how much
+material there is: on the real copper template the no-amplitude model
+recovers a true N·t of 0.005 as 0.0014 (29 %), and a true N·t of 0.05
+as 0.0053 (11 %). The dip depths were also badly wrong, with the model
+reaching a dip of 0.65 % where the data showed 12.4 %.
+
+The amplitude is not a fudge factor. It is the reciprocal of the median
+of the modelled transmission, and it is recovered exactly on synthetic
+data.
+:::
+
+Because the profile is divided by its median, a uniform brightness
+difference between the sample run and the empty run carries no
+information about the sample: it is divided straight back out, and the
+amplitude is unchanged by it. The amplitude is there to correct the
+*model*, not to absorb a mis-measured empty beam.
+
+`--no-normalise` turns the amplitude off, and also stops the profile
+from being divided by its median. It is only for fitting a profile that
+has not been normalised in the first place.
+
+## What the spectrum cannot see
+
+The amplitude and the amount of material are not independent. Adding a
+constant to the optical thickness while multiplying the amplitude by the
+exponential of that constant leaves the model exactly unchanged:
+
+````text
+a * exp(c) * exp(-(tau + c)) = a * exp(-tau)
+````
+
+An element whose cross-section is nearly **flat** over the measured
+range is therefore not constrained by the spectrum at all: a constant
+can be added to its contribution to the optical thickness without the
+model changing, so the fit can give it an arbitrarily large abundance
+and let the amplitude absorb the difference. The fit does exactly that.
+
+The measure of how flat an element is the depth of its feature, which
+is the range of its broadened cross-section over the measurement grid
+divided by its mean. The elements that run away are the flat ones:
+
+| Element | Depth | | Element | Depth |
+| --- | --- | --- | --- | --- |
+| Pb | 0.001 | | V | 1.20 |
+| Fe | 0.036 | | Cu | 2.20 |
+| Ti | 0.068 | | Ce | 2.84 |
+| Cr | 0.144 | | Cl | 3.29 |
+| Ni | 0.192 | | Zn | 7.4 |
+
+The fit therefore leaves out the elements whose depth is below a
+threshold of 0.5, which sits in the gap between the flat elements and
+the ones the spectrum really constrains. They are reported in the
+`excluded` field of the result.
+
+:::{important}
+Without this, the Havar sample gives iron an areal density of **0.67
+atoms per barn**, thirty times the total amount of material in the
+sample, and the amplitude runs away to 1.69. With it, the amplitude
+comes back to 1.07 and every fitted element is close to its true
+value.
+
+The exclusion only applies to the **free** fit. When the composition
+or the amount of material is known from the metadata, the elements are
+constrained by that rather than by the spectrum, so they all stay in.
+:::
+
+## Checking the fit against a standard
+
+`scripts/verify_standards.py` fits the measured standards, where the metadata
+says what should be in the sample, and compares the answer with the
+metadata. It needs the measured standards and the local ENDF database,
+and takes a few minutes:
+
+````bash
+python scripts/verify_standards.py
+````
+
+The free fit gives, for the Havar sample:
+
+| Element | Fitted N·t | Expected N·t |
+| --- | --- | --- |
+| Co | 0.010062 | 0.009039 |
+| W | 0.000201 | 0.000184 |
+| Mo | 0.000314 | 0.000287 |
+| Mn | 0.000366 | 0.000365 |
+
+Chromium, nickel and iron are left out of the free fit because the
+spectrum cannot see them, but with the composition held fixed they come
+back as 0.005250, 0.003023 and 0.004656, against 0.004821, 0.002776 and
+0.004276 expected.
+
+## Sample metadata: how much of each element
+
+The free fit answers *which elements are present*. The metadata is what
+turns it into *how much of each element*, because the depth of a dip gives
+the product of the amount of material and the cross-section, and only the
+metadata breaks that degeneracy.
+
+`src/nrti_analysis/analysis/sample_metadata.py` holds that metadata: the thickness
+of each sample, its composition, its density, its measured floor and its
+temperature. It
+can be read from a YAML file or from the Excel spreadsheet of the
+standards, and `configs/standards_metadata.yaml` holds the metadata of the
+standards as it is currently known.
+
+The amount of material is worked out from the thickness, the density of
+the sample and the mean molar mass of its composition:
+
+````text
+mass per unit area  = density * thickness
+mean molar mass      = sum_i (number fraction_i * atomic mass_i)
+atoms per barn       = mass per unit area / mean molar mass * N_A / 1e24
+````
+
+The density of a mixture is the mass weighted harmonic mean of the
+densities of its elements, which is what the code uses when the density is
+not given.
+
+### Three modes
+
+| Mode | Needs | Answers | Frees |
+| --- | --- | --- | --- |
+| **Discovery** (the default) | nothing | which elements | everything |
+| **Fixed amount** | thickness + composition | the relative abundance | the proportions |
+| **Fixed composition** | the composition | the amount of material | the amount |
+
+The **fixed amount** mode is the one that answers "the thickness and the
+elements are known, but what are the ratios?". The amount of material is
+pinned by the metadata, and the fit finds the proportions on the simplex,
+so they always sum to one and are all positive. Because the depth of the
+dip is fixed rather than fitted, the proportions are determined by the
+*shape* of the dip, which is far more robust when the dip is saturated.
+
+````python
+from nrti_analysis.analysis.fit_endf import fit_region
+from nrti_analysis.analysis.sample_metadata import load_metadata
+
+metadata = load_metadata("configs/standards_metadata.yaml")
+havar = metadata["Havar/Havar_5foils"]
+
+result = fit_region(
+    profile, ["Co", "Cr", "Ni", "W", "Mo", "Mn", "Fe"],
+    templates=templates,
+    fixed_amount=havar,
+)
+print(dict(zip(result.symbols, result.mass_fractions)))
+````
+
+From the command line:
+
+````bash
+python -m nrti_analysis.analysis.fit_endf \
+    --dictionary dictionary_all_elements.npz \
+    --elements Ag Au In Zn Cu Nb Fe \
+    --metadata configs/standards_metadata.yaml \
+    --fixed-amount \
+    --output endf_fits.csv
+````
+
+Regions with no metadata are skipped rather than being an error. The CSV
+gains a `mass_fraction_<element>` column for each element.
+
+:::{note}
+The **fractions** are the shares of the modelled optical thickness. The
+**mass fractions** are the shares by mass, which is the usual way a
+composition is quoted. They are different things, because the elements
+have very different cross-sections. Both are reported.
+:::
+
+:::{important}
+The metadata is only as good as the sample it describes, and some of the
+standards do not agree with themselves. The gold foil is the clearest
+case: its mass and area imply a thickness of 0.27 mm, but the stated
+thickness is 0.02 mm, a factor of 13.7 apart. The `Measured std` sheet
+also marks `Phosp. Bronze` and `SnPbSb` as **"not realiable"**, so no
+metadata is given for them.
+
+The absolute calibration is still not good enough to quote an areal
+density to better than about 10–20 %. On the single-element foils the
+fitted areal density is 0.84 to 0.95 of the value the metadata
+predicts, and the shortfall is worst for the thickest samples. The
+dominant cause is the energy resolution: the time-of-flight binning
+gives a resolution that grows as the square root of the energy, and the
+fit has to approximate it. The resolution has since been measured
+directly from a gold foil run, and the code now uses the measured
+value rather than a constant broadening, which improves the calibration
+but does not remove the shortfall.
+:::
+
+## The resolution is measured, not fitted
+
+The resolution of the instrument was measured from the gold foil
+standard, so the fit does **not** search over it. The calibration uses
+the 60.2914 eV resonance of gold-197, because it is both strong and
+sharp: its cross-section is 28 % of the largest value in the range and
+its intrinsic width is 0.31 %. The 4.900 eV resonance, which is far
+stronger, is useless, because it is 2.8 % wide intrinsically and it
+saturates.
+
+| Contribution | Width |
+| --- | --- |
+| the time-of-flight binning | 0.265 % at 60 eV, growing as √E |
+| the moderator pulse | 0.367 % at 60 eV, growing as √E |
+| the Doppler broadening | 0.207 % at 60 eV, shrinking as 1/√E |
+| the analysis grid | 0.144 % |
+| the detector | 0.674 % |
+| **the total** | **0.850 % at 60 eV** |
+
+Two details matter here, and both were wrong before. A time-of-flight
+bin is a **box**, not a Gaussian, so the Gaussian of the same standard
+deviation is narrower by √12 — treating it as a Gaussian made the
+resolution 3.46 times too wide. And the **analysis grid** is a
+broadening term of its own, because binning averages the spectrum over
+the width of the bin.
+
+The **moderator pulse** is the third √E term. The neutrons leave the
+spallation target moderated in a small water moderator, and they arrive
+at the detector spread over about 400 ns. That is a time uncertainty
+like the time-of-flight binning, so it gives a resolution that grows as
+√E, and it is added in quadrature with the binning. The value is the
+one quoted for the INES beamline in Marcucci *et al.*, *Scientific
+Reports* **15**, 19344 (2025), which is the instrument this data was
+measured on.
+
+The **Doppler broadening** is the one term that *shrinks* as the energy
+rises. The nuclei of the sample are moving, so the resonance is smeared
+by `√(2 k_B T m_n / (m_t E))`, which goes as 1/√E. It is applied per
+element, using the mass of the isotope being fitted, or the atomic mass
+for an element. The templates built from the ENDF resolved resonance
+parameters are at 0 K, so without this term the model is sharper than
+the sample really is. The temperature comes from the `temperature`
+field of the sample metadata, in kelvin, and falls back to 293.6 K
+(20 °C) when the metadata does not give one; `--temperature` overrides
+it and `--no-doppler` switches it off.
+
+The **total** is the quantity that is measured directly, as a single
+Gaussian, and it is the one that does not depend on how the resolution
+is split up. The gold foil gives only one usable probe — the 60.2914
+eV resonance — because the 4.900 eV one saturates and the 451.1114 eV
+one is lost in the noise. With one probe the split is not unique, so
+the width of the time-of-flight bin is held at its known value of 1 µs
+and the detector takes what is left.
+
+:::{note}
+The paper quotes the resolution of the beamline as
+ΔE/E = 4·10⁻⁴·√E, from 4·10⁻⁴ at 1 eV to 4·10⁻² at 10 keV. That is
+a *beamline* estimate, following Schillebeeckx *et al.* (JRC, 2014),
+and it corresponds to a time uncertainty of about 340 ns — very close
+to the 400 ns moderator pulse alone. It does **not** include the
+detector's own resolution or the analysis grid, so it is not
+directly comparable with the total measured here, which is larger at
+low energy and comparable at high energy.
+:::
+
+:::{important}
+The resolution is **not** fitted from the sample being analysed, and it
+should not be. Fitting it does not measure it: the three standards
+each prefer a different resolution, differing by a factor of 2.3,
+because the search absorbs whatever the model does not explain into
+the width. On synthetic data made at a known resolution, the search
+recovers the abundances to 1–2 %, whereas the measured resolution
+recovers them exactly. The search is still available with
+`--search-resolution`, for data from a different instrument or
+setting, but it should be used to *check* the measured value rather
+than to find one.
+:::
+
+## Isotopes
+
+A sample does not have to hold the natural isotopic composition of an
+element. Enriched material, and material made from separated isotopes, are
+both common, and **the resonances of the isotopes of an element sit at
+different energies**, so they can be told apart.
+
+This is what makes the technique more than an elemental analysis. The
+resonances of the two stable isotopes of silver, for example, do not
+overlap at all:
+
+| Isotope | Strongest resonances (eV) | Peak cross-section |
+| --- | --- | --- |
+| Ag-107 | 16.3, 51.6, 202.4 | 5 558 barns |
+| Ag-109 | 5.19, 30.6, 71.0, 133.9 | 34 197 barns |
+
+The isotopes are fitted by giving their names instead of the element name:
+
+```python
+from nrti_analysis.endf_data.templates import build_fine_isotope_templates
+from nrti_analysis.analysis.fit_endf import fit_region
+
+templates = build_fine_isotope_templates(["Ag-107", "Ag-109"], energies)
+
+result = fit_region(
+    profile, ["Ag-107", "Ag-109"], templates=templates
+)
+print(result.atomic_fractions)   # the share of the atoms
+print(result.mass_fractions)     # the share by mass
+print(result.isotopes)           # {'Ag-107': 107, 'Ag-109': 109}
+```
+
+From the command line:
+
+````bash
+python -m nrti_analysis.analysis.fit_endf \
+    --dictionary dictionary_all_elements.npz \
+    --isotopes Ag-107 Ag-109 \
+    --output isotope_fits.csv
+````
+
+The CSV gains an `atomic_fraction_<isotope>` column for each isotope.
+
+:::{note}
+The **atomic fractions** are the share of the atoms, which is the usual
+way an isotopic composition is quoted. The **mass fractions** are the
+share by mass. The `fractions` are shares of the modelled optical
+thickness, which is a third thing and is usually not what you want for
+isotopes.
+:::
+
+### The silver flake test
+
+The `Ag_Pb_Isotopes_normMonitor.nxs` standard holds flakes of the two
+separated silver isotopes. Fitting the two connected regions of the
+sample gives:
+
+| Region | Ag-107 (atomic) | Ag-109 (atomic) |
+| --- | --- | --- |
+| the larger flake | 92.2 % | 7.8 % |
+| the smaller flake | 0 % | 100 % |
+
+The two flakes are cleanly separated, which is the point of the test: the
+same element, the same energy range, but told apart by the position of
+the resonances rather than by the element itself.
+
+:::{important}
+The isotopes can only be told apart when their resonances do not
+overlap. That is a property of the element, not of the code, and it
+does not hold for every element. The isotopes of silver are an
+unusually good case.
+:::
+
+## The sample metadata
+
+The file `Standard with nGEM.xlsx`, next to the data, records the
+thickness and the composition of every standard. The `Details` sheet gives
+the mass, the thickness, the area and the stable isotopes of each sample,
+and the `Measured std` sheet gives the thickness in millimetres and the
+number of foils. This is what makes the fits quantitative, because the
+expected areal density of each element can be worked out from the
+thickness and the density.
+
+| Sample | Composition | Thickness |
+| --- | --- | --- |
+| Au foil | Au-197 (100%) | 0.02 mm (1 foil), 0.04 mm (2 foils) |
+| Brass | Cu-63 (69.15%), Cu-65 (30.85%) | 0.1, 0.6, 1.2, 2.0 mm |
+| Bronze sheet | Cu 94%, Sn 6% | 2 mm |
+| Havar | Co 42.5%, Cr 20%, Ni 13%, Fe, W, Mo, Mn | 2.5 mm (5 foils) |
+| Fe | Fe 99.5% | 0.25 mm (1 foil), 1.75 mm (7 foils) |
+| Zn | Zn | 2 mm |
+| Nb | Nb 99.9% | 0.25 mm (1 disk), 0.75 mm (3 disks) |
+| In | In-113 (4.29%), In-115 (95.71%) | 0.2 mm |
+| SrTiO | Sr, Ti, O | 2.14 g of powder |
+| SnPbSb | Sn 60%, Pb 39%, Sb 1% | 0.1 mm |
+
+The fit reproduces the known composition of the phosphor bronze sheet to
+within a few per cent: **Cu 94.0% and Sn 6.0%**, against the nominal
+Cu 94 / Sn 6.
+
+:::{note}
+The thickness series are the way to deal with a saturated dip. A dip
+that is clipped at the floor carries no information about the amount of
+material, but the same sample measured at a thinner setting does. The
+gold foils are the clearest case: the one-foil measurement bottoms out
+at a transmission of 0.071, and the two-foil measurement at 0.038, so
+the floor can be solved for from the pair.
+:::
+
+:::{warning}
+Two of the files are duplicates of each other: `Brass_5f_normMonitor_
+selection.nxs` and `Brass_20f_normMonitor_selection.nxs` hold exactly
+the same data, so the 20-foil brass is not actually measured.
+:::
+
+## What the energy range can and cannot do
+
+The energy range of the data limits which elements can be identified, but
+**extending it above 500 eV does not help**. The 500 eV limit is only the
+rebin parameter (`"1000,-0.005,500000"`); the raw data spans 0.718 eV to
+2.87 MeV with good statistics. Fitting the Havar standard at 500, 1000,
+2000, 3000 eV and at 2.0 and 2.9 MeV gives the same answer every time:
+cobalt at about 88 %, and no chromium, nickel or iron at all.
+
+The reason is that **chromium, nickel and iron have no resonances at all
+between 500 and 1000 eV**. Their first resonances are at 1151 eV (Fe),
+1290 eV (Ni) and 1626 eV (Cr), and by then the detector's energy
+resolution has degraded too far to resolve them. The nGEM flight path is
+23.43 m with 1 µs time bins, and the total resolution was measured from a
+gold foil run at 0.850 % at 60 eV. The relative resolution is
+
+````text
+dE/E = 2 * dt / t = 2 * dt * sqrt(E / (2 * m * L))
+````
+
+for the time-of-flight binning alone, which is 0.0003 at 1 eV, 0.0076 at
+500 eV and 0.0137 at 1626 eV, with the moderator pulse, the detector, the
+analysis grid and the Doppler broadening added in quadrature on top. The
+total is 0.0175 at 1 eV, 0.0148 at 500 eV and 0.0245 at 1626 eV. The
+visibility of a resonance, the ratio of its
+width to the resolution, is therefore:
+
+| Element | Resonance | Γt/E | dE/E | Visibility |
+| --- | --- | --- | --- | --- |
+| Ag | 5.2 eV | 0.359 | 0.0119 | 30 |
+| Au | 4.5 eV | 0.323 | 0.0103 | 31 |
+| Mn | 340.8 eV | 3.068 | 0.0129 | 238 |
+| Co | 132.0 eV | 3.033 | 0.0099 | 305 |
+| Fe | 1151 eV | 0.013 | 0.0209 | 0.62 |
+| Ni | 1290 eV | 0.009 | 0.0220 | 0.41 |
+| Cr | 1626 eV | 0.004 | 0.0245 | 0.16 |
+
+The visibility of chromium, nickel and iron is still far too small to be
+useful, but the margin over the other elements has narrowed a great deal:
+the resolution is now dominated by the detector rather than by the
+time-of-flight binning, and the detector's contribution does not grow with
+the energy. At the lowest energies the Doppler broadening of the sample
+takes over instead, because it grows as 1/√E.
+
+The resolution gets *worse* as the energy rises, because the flight time
+grows as the square root of the energy while the time bins stay fixed. The
+chromium, nickel and iron resonances above 500 eV are 1.6 to 6 times too
+narrow to be seen. The growth is now much slower than it used to be
+assumed, because the detector's own resolution does not grow with the
+energy and now accounts for most of the total.
+
+The elements with usable resonances between 1 and 500 eV are Ag, Au, In,
+Zn, Cu, Nb, Co, W, Mo, Mn and Sr. The others need a different measurement
+rather than a different energy range: a better-resolution instrument, a
+different modality, or the measured-dictionary route of
+`fit_abundances.py`.
+
+:::{note}
+The low-energy region does carry different information, because the
+resonances of tungsten and molybdenum are dense there. Fitting the Havar
+standard over 1–80 eV gives cobalt 66 %, tungsten 20 % and molybdenum
+15 %, where the full range gives cobalt 88 %. Chromium, nickel and iron
+remain at zero in every case, because their 1/v continua are too similar
+to each other to be told apart: the chromium and nickel templates
+correlate at +0.57 over the whole range and at +0.999 below 20 eV.
+:::
+
+## Finding what is in an unknown sample
+
+The last sections assume that somebody already knows which elements are in
+the sample. When the sample is genuinely unknown, the fit has to decide
+that for itself.
+
+**The energy range does the pruning.** A nuclide that has no resonance
+between 1 and 500 eV leaves no trace in the spectrum, so it cannot be
+found and does not need to be fitted for. Scanning the ENDF database for
+the nuclides that do have a resonance in the range leaves **60 elements
+with a natural abundance** (and 191 isotopes). This is the whole candidate
+list, and it is small enough to fit all at once.
+
+`src/nrti_analysis/endf_data/discovery.py` performs the scan:
+
+````python
+from nrti_analysis.endf_data.discovery import scan_database
+
+result = scan_database(1.0, 500.0)
+print(result.element_count)    # 60
+print(result.isotope_count)    # 191
+print(result.resonance_count)  # 12045
+print(result.elements[:10])
+````
+
+The scan reads every file in the database and takes about ninety seconds.
+It is cached on disk, so it is only paid once, and afterwards the same
+call takes about twenty milliseconds.
+
+The candidates are the elements that have a resonance in the range **and**
+a natural abundance. The second condition removes the elements that could
+never be in a natural sample: americium, berkelium, californium,
+curium, neptunium, promethium, polonium, plutonium, radium and
+technetium. It also removes sodium, nickel and yttrium, whose only
+resonances in the range belong to the radioactive isotopes sodium-22,
+nickel-59 and yttrium-90.
+
+The command line does the whole thing in one step:
+
+````shell
+python -m nrti_analysis.analysis.fit_endf \
+    --workspace "Havar/Havar_5foils_div_Empty_normMonitor_selection.nxs" \
+    --discover \
+    --output havar_discovery.csv
+````
+
+`--discover` fits every candidate element, and `--discover-isotopes` fits
+every candidate isotope instead. On the Havar standard the element route
+finds cobalt at 92 %, with tungsten, manganese and molybdenum as the
+smaller components.
+
+:::{note}
+Chromium, nickel and iron are **present in the sample but are reported as
+zero** by the free fit. Their resonances in this range are weak and broad,
+so over the measured window their cross-section is almost flat (a relative
+depth of 0.14, 0.19 and 0.04, against 1.2 for vanadium and 2.4 for
+copper). A flat cross-section cannot be separated from the continuum, so
+the fit is free to assign it any amount, and the fit is held to the
+amount that matches the continuum best — which is zero. They are excluded
+from the free fit for that reason.
+
+Supplying the composition (`--fixed-composition`) or the total amount
+(`--fixed-amount`) keeps them in, and then they are recovered: on the
+Havar standard the fitted areal densities are Cr 0.0053, Ni 0.0030 and
+Fe 0.0047 against expected values of 0.0048, 0.0028 and 0.0043.
+:::
+
+:::{important}
+An element that has no resonance in the measured range cannot be found,
+and it cannot be ruled out either. Its smooth 1/v continuum can hide
+behind that of another element, and the fit gives it a share of zero
+rather than saying that it is absent. This is a limitation of the
+measurement, not of the fit, and it is why the spectrum below 500 eV
+cannot tell chromium, nickel and iron apart.
+:::
+
+### Having a resonance is necessary, but not sufficient
+
+A resonance in the measured range is only the *first* requirement. The
+resonance also has to survive the resolution of the instrument, and it
+must not be blended with the resonance of another element.
+
+The nGEM flight path is 23.43 m with 1 µs time bins, and the total
+resolution was measured from a gold foil run at 0.850 % at 60 eV. The
+relative resolution is 0.0072 at 1 eV, 0.0114 at 230 eV and 0.0146 at
+480 eV. A resonance much narrower than that is smeared away. The useful
+measure is the **modulation of the resonance above the local continuum,
+after the instrument has smeared it**:
+
+| Element | Resonance | Total σ | Modulation | Resolution | Findable? |
+| --- | --- | --- | --- | --- | --- |
+| Sn | 111.2 eV | 1915 b | 79 % | 1.01 eV | yes |
+| Ag | 133.9 eV | 2866 b | 77 % | 1.24 eV | yes |
+| Cu | 230.0 eV | 80.8 b | 73 % | 2.26 eV | yes, but see below |
+| Au | 60.3 eV | 10218 b | 63 % | 0.53 eV | yes |
+| Zn | 223.1 eV | 199 b | 50 % | 2.19 eV | yes |
+| Fe | 358.9 eV | 1.6 b | 46 % | 3.80 eV | marginally |
+| Pb | 480.0 eV | 10.9 b | 5 % | 5.39 eV | **no** |
+| Co | 132.0 eV | 10537 b | 3 % | 1.22 eV | yes |
+| Mn | 340.9 eV | 3254 b | 1 % | 3.57 eV | **no** |
+
+The resonance listed for each element is the one at which the modulation
+is largest after the instrument has smeared it, which is not always the
+strongest resonance of the element. Gold is the clearest case: its 4.9 eV
+resonance is by far the strongest, at 36821 b, but it is 2.8 % wide
+intrinsically and saturates, so it is useless. The 60.3 eV resonance is
+only 28 % of that height, but it is 0.31 % wide, and it is the one that
+carries the information.
+
+Lead is the clearest example of a resonance that is present but useless.
+Lead-204 has one resonance in the range, at 480 eV, but the cross-section
+there is 10.87 b against a continuum of 10.19 b, so the resonance only
+modulates the cross-section by 6.7 %. The feature is 0.32 eV wide and the
+resolution at 480 eV is 5.39 eV, so the instrument smears it over seventeen
+times its own width. What is left is a 5 % modulation of the cross-section,
+which for a realistic amount of lead is a dip in the transmission of less
+than 0.3 %. A simulated sample of pure lead cannot be recovered at all,
+and the fit now excludes lead from the candidates outright.
+
+Copper is the interesting middle case. Its resonance at 230.04 eV is
+strongly visible, and the copper-bronze standard shows a clean dip at
+230.19 eV that is 12.8 % deep, which the fit identifies as 12.6 % copper.
+In the brass standard the copper is found too, but only just: zinc-67 has
+a resonance at 223.11 eV and the two are 6.93 eV apart, against a
+resolution of 2.24 eV at 226 eV. They are resolved, but only just, and the
+measured profile shows two separate dips, one at 222 eV and one at 230 eV.
+The fit gives copper 54 % and zinc 46 % of the two, against the nominal
+63.7 % and 36.3 %. Fitting the resonances and the continuum separately
+recovers copper in brass with a resonance areal density of 0.0149 against
+0.0056 for zinc.
+
+:::{warning}
+The separated fit reports a large lead abundance in every sample. That
+is an artefact: the "resonance part" of the lead cross-section is
+essentially flat, so a large coefficient on it produces almost no
+optical thickness and is left unconstrained. The plain fit does not
+have this problem, and with the corrected resolution model lead is
+excluded from the candidates altogether, because its only resonance in
+the range is smeared away.
+:::

@@ -85,4 +85,20 @@ element:
 strict = analysis.with_settings(fit_sigma=10.0).classify_fit(sections)
 ```
 
-The settings are listed under {class}`~nrti_analysis.NRTIAnalysis`.
+The copy reuses the network and the ENDF templates already loaded, so only
+the step itself is rerun. The settings of each method start with its name
+(`cnn_threshold`, `fit_sigma`, ...), and all of them are listed under
+{class}`~nrti_analysis.NRTIAnalysis`.
+
+## Both answers in one result
+
+Each method keeps the other's answers, so running one on the other's result
+gives both:
+
+```python
+both = analysis.classify_fit(by_cnn)
+print(both.summary())   # a CNN line and a fit line for each section
+```
+
+{meth}`~nrti_analysis.NRTIAnalysis.calibrate_energy` changes the energy
+axis, so it clears both answers: run it first.

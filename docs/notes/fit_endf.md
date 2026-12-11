@@ -1,6 +1,6 @@
 # How `fit_endf` works
 
-A summary of [`src/nrti_analysis/analysis/fit_endf.py`](../src/nrti_analysis/analysis/fit_endf.py):
+A summary of [`src/nrti_analysis/analysis/fit_endf.py`](../../src/nrti_analysis/analysis/fit_endf.py):
 what it fits, how, and why it is built the way it is.
 
 ---
@@ -230,23 +230,25 @@ The detector's resolution does not depend on the energy, so the one number
 describes the whole range. **Only one broadening option is tried**, which
 is why the fit is quick.
 
-> [!NOTE]
-> The paper that describes this instrument quotes the resolution of the
-> *beamline* as `ΔE/E = 4·10⁻⁴·√E`, from 4·10⁻⁴ at 1 eV to 4·10⁻² at
-> 10 keV. That estimate, taken from Schillebeeckx *et al.* (JRC, 2014),
-> corresponds to a time uncertainty of about 340 ns — very close to the
-> 400 ns moderator pulse on its own. It does **not** include the
-> detector's own resolution or the analysis grid, so it is not directly
-> comparable with the total measured here: it is smaller at low energy,
-> where the constant terms dominate, and comparable at high energy, where
-> the √E terms dominate.
+:::{note}
+The paper that describes this instrument quotes the resolution of the
+*beamline* as `ΔE/E = 4·10⁻⁴·√E`, from 4·10⁻⁴ at 1 eV to 4·10⁻² at
+10 keV. That estimate, taken from Schillebeeckx *et al.* (JRC, 2014),
+corresponds to a time uncertainty of about 340 ns — very close to the
+400 ns moderator pulse on its own. It does **not** include the
+detector's own resolution or the analysis grid, so it is not directly
+comparable with the total measured here: it is smaller at low energy,
+where the constant terms dominate, and comparable at high energy, where
+the √E terms dominate.
+:::
 
-> [!IMPORTANT]
-> A search over the resolution is available (`--search-resolution`), but it
-> is **not a measurement of the resolution**. The three standards prefer
-> resolutions that differ by a factor of 2.3, which no fixed instrument can
-> have, because the search absorbs whatever the model does not explain
-> into the width. The measured value is the one to use.
+:::{important}
+A search over the resolution is available (`--search-resolution`), but it
+is **not a measurement of the resolution**. The three standards prefer
+resolutions that differ by a factor of 2.3, which no fixed instrument can
+have, because the search absorbs whatever the model does not explain
+into the width. The measured value is the one to use.
+:::
 
 Broadening happens on the fine grid; the result is then interpolated back
 onto the measurement grid.
