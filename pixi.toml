@@ -42,9 +42,33 @@ nrti-analysis = { path = ".", editable = true }
 pytorch-cpu = ">=2.9.0,<3"
 safetensors = ">=0.8.0,<0.9"
 
+# The documentation, built with Sphinx from the Markdown pages in docs/:
+#
+#     pixi run docs        # into docs/_build/html
+#
+# It is its own small environment without Mantid: the API pages read the
+# package from src/ and stand in for the heavy imports (see docs/conf.py).
+[feature.docs.dependencies]
+python = "3.13.*"
+sphinx = ">=9.2,<10"
+myst-parser = ">=5.2,<6"
+furo = ">=2025.12.19"
+sphinxcontrib-mermaid = ">=2.1,<3"
+numpy = ">=2.1.3,<3"
+scipy = ">=1.16.3,<2"
+matplotlib-base = ">=3.10.0,<4"
+scikit-learn = ">=1.9.0,<2"
+scikit-image = ">=0.26.0,<0.27"
+periodictable = ">=1.7.1,<2"
+pyyaml = ">=6.0.3,<7"
+
+[feature.docs.tasks]
+docs = "sphinx-build -E -a -W --keep-going -b html docs docs/_build/html"
+
 [environments]
 default = { features = [], solve-group = "default" }
 ml = { features = ["ml"], solve-group = "ml" }
+docs = { features = ["docs"], no-default-feature = true }
 
 # The conda package, built with `pixi build` (into the current folder, or
 # `--output-dir`). It is pure Python, so one noarch build serves every

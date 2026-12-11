@@ -13,3 +13,6 @@ cnn_results.json
 scratch/
 /_*.py
 /_*.log
+
+# documentation build
+docs/_build/
