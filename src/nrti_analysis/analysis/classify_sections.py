@@ -49,10 +49,10 @@ import numpy as np
 from nrti_analysis.analysis.cnn import load_model, member_probabilities, predict
 from nrti_analysis.analysis.element_search import search_sections
 from nrti_analysis.analysis.energy_calibration import (
-    DEFAULT_USED_FLIGHT_PATH,
     GridTemplates,
     rescale,
     segmentation_scale,
+    used_flight_path_of,
 )
 from nrti_analysis.analysis.segmentation import load_sections
 
@@ -517,14 +517,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=float,
         nargs="+",
         default=None,
-        help="The true flight path of each run in metres (one for all, or one per file), "
-        "e.g. from the nGEM position log.",
+        help="The true flight path of each run in metres (one for all, or one per file).",
     )
     parser.add_argument(
         "--used-flight-path",
         type=float,
-        default=DEFAULT_USED_FLIGHT_PATH,
-        help="The flight path the runs were converted to energy with, in metres.",
+        default=None,
+        help="The flight path the runs were converted to energy with, in metres "
+        "(default: the one saved with each segmentation).",
     )
     args = parser.parse_args(argv)
     if args.cnn_model is None and not args.fit:
@@ -554,6 +554,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     for index, path in enumerate(args.segmentation):
         scale = 1.0
         templates = None
+        try:
+            used = args.used_flight_path or used_flight_path_of(path)
+        except (OSError, KeyError, ValueError) as exc:
+            print(f"Error: could not read {path}: {exc}", file=sys.stderr)
+            return 1
         if args.calibrate or args.fit:
             try:
                 templates, _ = templates_of(load_sections(path)["x_bins"])
@@ -562,12 +567,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 2
         if args.flight_path is not None:
             length = args.flight_path[0 if len(args.flight_path) == 1 else index]
-            scale = (args.used_flight_path / length) ** 2
+            scale = (used / length) ** 2
         elif args.calibrate:
             try:
-                estimate = segmentation_scale(
-                    path, templates, used_flight_path=args.used_flight_path
-                )
+                estimate = segmentation_scale(path, templates, used_flight_path=used)
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not calibrate {path}: {exc}", file=sys.stderr)
                 return 1
@@ -575,7 +578,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if scale != 1.0:
             scales[str(path)] = {
                 "energy_scale": round(scale, 5),
-                "flight_path": round(args.used_flight_path / np.sqrt(scale), 4),
+                "flight_path": round(used / np.sqrt(scale), 4),
             }
         try:
             if model is not None:
@@ -607,7 +610,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if scale != 1.0:
             print(
                 f"  energies divided by {scale:.4f} "
-                f"(flight path {args.used_flight_path / np.sqrt(scale):.3f} m)"
+                f"(flight path {used / np.sqrt(scale):.3f} m)"
             )
         for record in records:
             print("\n".join(describe_record(record)))

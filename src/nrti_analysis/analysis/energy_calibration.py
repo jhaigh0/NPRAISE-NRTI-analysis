@@ -37,10 +37,11 @@ from pathlib import Path
 import numpy as np
 
 from nrti_analysis.analysis.candidates import candidates_for
+from nrti_analysis.instrument import get_instrument
 
-# The flight path the example runs were converted with: the source at
-# z = 22.8 m and the detector at z = 0.63 m.
-DEFAULT_USED_FLIGHT_PATH = 23.43
+# The flight path a run was converted with, when it does not say: that of
+# the default instrument.
+DEFAULT_USED_FLIGHT_PATH = get_instrument().flight_path
 
 # The trial scales: up to 6 % either way, in steps of 0.05 %.
 DEFAULT_SCALES = np.linspace(0.94, 1.06, 241)
@@ -114,6 +115,27 @@ def rescale(spectra: np.ndarray, centres: np.ndarray, scale: float) -> np.ndarra
         [np.interp(target, log_centres, row, left=np.nan, right=np.nan) for row in flat]
     )
     return result[0] if spectra.ndim == 1 else result
+
+
+def used_flight_path_of(source) -> float:
+    """The flight path a segmentation's energies were converted with, in metres.
+
+    Args:
+        source: The ``.npz`` file written by ``save_segmentation``, or its
+            arrays.
+
+    Returns:
+        The ``used_flight_path`` it holds, or that of the instrument it names,
+        or :data:`DEFAULT_USED_FLIGHT_PATH`.
+    """
+    from nrti_analysis.analysis.segmentation import load_sections
+
+    data = load_sections(source)
+    if "used_flight_path" in data:
+        return float(data["used_flight_path"])
+    if "instrument" in data:
+        return get_instrument(str(data["instrument"])).flight_path
+    return DEFAULT_USED_FLIGHT_PATH
 
 
 def flight_path(scale: float, used: float = DEFAULT_USED_FLIGHT_PATH) -> float:
@@ -444,15 +466,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--used-flight-path",
         type=float,
-        default=DEFAULT_USED_FLIGHT_PATH,
-        help="The flight path the runs were converted to energy with, in metres.",
+        default=None,
+        help="The flight path the runs were converted to energy with, in metres "
+        "(default: the one saved with each segmentation).",
     )
     args = parser.parse_args(argv)
 
-    scales = scales_for(tuple(args.flight_path_range), args.used_flight_path)
     templates_of = GridTemplates(args.candidates)
 
     for path in args.segmentation:
+        used = args.used_flight_path or used_flight_path_of(path)
+        scales = scales_for(tuple(args.flight_path_range), used)
         with np.load(path) as data:
             spectra = np.asarray(data["spectra_samples"], dtype=float)
             errors = np.asarray(data["spectra_uncertainties"], dtype=float)
@@ -470,7 +494,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 generator.centres,
                 templates,
                 scales=scales,
-                used_flight_path=args.used_flight_path,
+                used_flight_path=used,
                 skip=open_beam,
             )
         except ValueError as exc:

@@ -76,11 +76,19 @@ import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from scipy import ndimage
 from skimage.filters import threshold_otsu
 from sklearn.mixture import GaussianMixture
+
+from nrti_analysis.instrument import (
+    Instrument,
+    flight_path_of,
+    get_instrument,
+    instrument_of,
+)
 
 #: The label of a pixel outside the beam.
 DARK = -1
@@ -1661,7 +1669,13 @@ def segment_normalised(
     return segment(sample, empty, shape, config, exposure=1.0)
 
 
-def segmentation_arrays(result: Segmentation, x_bins: np.ndarray) -> dict:
+def segmentation_arrays(
+    result: Segmentation,
+    x_bins: np.ndarray,
+    *,
+    instrument: str | None = None,
+    used_flight_path: float | None = None,
+) -> dict:
     """The regions and their spectra as named arrays.
 
     These are the arrays :func:`save_segmentation` writes, and that the CNN
@@ -1672,7 +1686,9 @@ def segmentation_arrays(result: Segmentation, x_bins: np.ndarray) -> dict:
     ``mixture_of_region`` (for each region, its weights as a mix of the
     others, all zero if it is not one). When the pixels were mapped they hold
     ``fractions`` and ``fraction_uncertainties`` (rows, cols, sections),
-    ``pixel_chi2`` and the full-resolution ``section_labels``.
+    ``pixel_chi2`` and the full-resolution ``section_labels``. When they are
+    given, ``instrument`` (its name) and ``used_flight_path`` (the flight path
+    the energies were converted with, in metres) are kept too.
     """
     n = result.n_regions
     section_of_region = np.full(n, -1, dtype=int)
@@ -1711,14 +1727,28 @@ def segmentation_arrays(result: Segmentation, x_bins: np.ndarray) -> dict:
         eigenvalues=result.eigenvalues,
         noise_edge=result.noise_edge,
     )
+    if instrument is not None:
+        arrays["instrument"] = np.array(instrument)
+    if used_flight_path is not None:
+        arrays["used_flight_path"] = np.array(float(used_flight_path))
     return arrays
 
 
 def save_segmentation(
-    path: str | Path, result: Segmentation, x_bins: np.ndarray
+    path: str | Path,
+    result: Segmentation,
+    x_bins: np.ndarray,
+    *,
+    instrument: str | None = None,
+    used_flight_path: float | None = None,
 ) -> None:
     """Save the regions and their spectra (:func:`segmentation_arrays`) to a ``.npz``."""
-    np.savez(path, **segmentation_arrays(result, x_bins))
+    np.savez(
+        path,
+        **segmentation_arrays(
+            result, x_bins, instrument=instrument, used_flight_path=used_flight_path
+        ),
+    )
 
 
 # The arrays the classification and the element search read.
@@ -1729,6 +1759,8 @@ SECTION_ARRAYS = (
     "region_pixels",
     "mixture_of_region",
     "x_bins",
+    "instrument",
+    "used_flight_path",
 )
 
 
@@ -1757,18 +1789,50 @@ def load_sections(source: str | Path | Mapping[str, np.ndarray]) -> dict:
     return arrays
 
 
-def workspace_counts(ws) -> tuple[np.ndarray, tuple[int, int], np.ndarray]:
-    """The counts of a full nGEM workspace as an image, with its bin edges.
+class RunGeometry(NamedTuple):
+    """What a run's file says about where it was measured.
 
-    The pixels are placed by detector ID, which runs row by row from 1.
+    Attributes:
+        instrument: The instrument, or None when the file does not name one
+            we know.
+        flight_path: The flight path its energies were converted with, in
+            metres, or None when the file does not hold it.
+    """
+
+    instrument: Instrument | None = None
+    flight_path: float | None = None
+
+
+def workspace_geometry(ws) -> RunGeometry:
+    """The instrument of a workspace, and the flight path of its energy axis.
+
+    The flight path is only read from a workspace in energy: the geometry of
+    one in time of flight is not the one its energies will be converted with.
+    """
+    in_energy = ws.getAxis(0).getUnit().unitID() == "Energy"
+    return RunGeometry(instrument_of(ws), flight_path_of(ws) if in_energy else None)
+
+
+def workspace_counts(ws) -> tuple[np.ndarray, tuple[int, int] | None, np.ndarray]:
+    """The counts of a workspace as one row per pixel, with its bin edges.
+
+    The pixels are placed by detector ID (see :func:`_by_detector`).
     """
     image, shape = _by_detector(ws, ws.extractY())
     return image, shape, np.array(ws.x(0))
 
 
-def _by_detector(ws, values: np.ndarray) -> tuple[np.ndarray, tuple[int, int]]:
-    """Put one row of values per workspace index into detector order."""
-    bank = ws.getInstrument().getComponentByName("main-detector-bank")
+def _by_detector(ws, values: np.ndarray) -> tuple[np.ndarray, tuple[int, int] | None]:
+    """Put one row of values per workspace index into detector order.
+
+    The pixels of the instrument's detector bank (its ``detector_bank``)
+    are placed by detector ID, which runs row by row from 1. A workspace
+    without that bank is kept in workspace order, with no shape.
+    """
+    instrument = instrument_of(ws) or get_instrument()
+    bank = ws.getInstrument().getComponentByName(instrument.detector_bank)
+    if bank is None or not hasattr(bank, "xpixels"):
+        return np.nan_to_num(np.asarray(values, dtype=float)), None
     rows, cols = bank.ypixels(), bank.xpixels()
     detector_to_index = ws.getDetectorIDToWorkspaceIndexMap(True, True)
     image = np.zeros((rows * cols, values.shape[1]))
@@ -1778,36 +1842,74 @@ def _by_detector(ws, values: np.ndarray) -> tuple[np.ndarray, tuple[int, int]]:
     return np.nan_to_num(image), (rows, cols)
 
 
-def normalised_workspace(ws, l2: float = 0.63):
-    """A normalised (sample / empty) nGEM map held in a workspace, in energy.
+class NormalisedRun(NamedTuple):
+    """A normalised map, as :func:`normalised_workspace` reads it."""
 
-    A map in time of flight is converted with the same conversion as the
-    dictionary and the selections
-    (:func:`nrti_analysis.loading.load_and_normalise.convert_TOF_to_energy`). A map
-    that is already in energy is used as it is.
+    transmission: np.ndarray
+    uncertainty: np.ndarray
+    shape: tuple[int, int] | None
+    x_bins: np.ndarray
+    geometry: RunGeometry
+
+
+def normalised_workspace(
+    ws, l2: float | None = None, instrument: str | Instrument | None = None
+) -> NormalisedRun:
+    """A normalised (sample / empty) map held in a workspace, in energy.
+
+    A map in time of flight is converted with
+    :func:`nrti_analysis.loading.load_and_normalise.convert_TOF_to_energy`,
+    using the instrument's geometry. A map that is already in energy is used
+    as it is.
+
+    Args:
+        ws: The workspace.
+        l2: The sample-detector distance to convert a map in time of flight
+            with, in metres. By default the instrument's.
+        instrument: The instrument. By default the one the workspace names,
+            or :data:`nrti_analysis.instrument.DEFAULT`.
 
     Returns:
-        The transmission and its uncertainty, one row per pixel in
-        detector order, the detector shape, and the energy bin edges.
+        The transmission and its uncertainty, one row per pixel in detector
+        order, the detector shape, the energy bin edges, and the geometry.
     """
+    known = instrument_of(ws)
+    instrument = get_instrument(instrument) if instrument is not None else known
     if ws.getAxis(0).getUnit().unitID() == "TOF":
         from nrti_analysis.loading.load_and_normalise import convert_TOF_to_energy
 
-        ws = convert_TOF_to_energy(ws, l2=l2, output_name="normalised_map_energy")
+        geometry = instrument or get_instrument()
+        ws = convert_TOF_to_energy(
+            ws,
+            l2=geometry.detector_distance if l2 is None else l2,
+            output_name="normalised_map_energy",
+            source_distance=geometry.source_distance,
+        )
     transmission, shape = _by_detector(ws, ws.extractY())
     uncertainty, _ = _by_detector(ws, ws.extractE())
-    return transmission, uncertainty, shape, np.array(ws.x(0))
+    found = workspace_geometry(ws)
+    return NormalisedRun(
+        transmission,
+        uncertainty,
+        shape,
+        np.array(ws.x(0)),
+        RunGeometry(instrument or found.instrument, found.flight_path),
+    )
 
 
-def load_normalised(path: str | Path, l2: float = 0.63):
-    """A normalised (sample / empty) nGEM map from a file, in energy.
+def load_normalised(
+    path: str | Path,
+    l2: float | None = None,
+    instrument: str | Instrument | None = None,
+) -> NormalisedRun:
+    """A normalised (sample / empty) map from a file, in energy.
 
     See :func:`normalised_workspace`.
     """
     from mantid.simpleapi import Load
 
     ws = Load(Filename=str(path), OutputWorkspace="normalised_map")
-    return normalised_workspace(ws, l2)
+    return normalised_workspace(ws, l2, instrument)
 
 
 def workspace_frames(ws) -> float | None:
@@ -1820,24 +1922,44 @@ def workspace_frames(ws) -> float | None:
     return value if value > 0 else None
 
 
-def _load_counts(path: Path, key: str | None):
-    """Load counts from a Mantid file or from an array in a .npz file.
+class LoadedRun(NamedTuple):
+    """The counts of a run, and what its file says about them.
 
-    Returns:
-        The counts, the detector shape (or None), the bin edges and the
-        good frames (or None).
+    Attributes:
+        counts: One row of counts per pixel, or an image (rows, cols, bins).
+        shape: The detector rows and columns, or None.
+        x_bins: The energy bin edges (meV), or None.
+        frames: The good frames, or None when they are not logged.
+        geometry: The instrument and flight path the file names.
     """
+
+    counts: np.ndarray
+    shape: tuple[int, int] | None
+    x_bins: np.ndarray | None
+    frames: float | None
+    geometry: RunGeometry
+
+
+def workspace_run(ws) -> LoadedRun:
+    """The counts of a workspace and what it says about them."""
+    counts, shape, x_bins = workspace_counts(ws)
+    return LoadedRun(
+        counts, shape, x_bins, workspace_frames(ws), workspace_geometry(ws)
+    )
+
+
+def _load_counts(path: Path, key: str | None) -> LoadedRun:
+    """Load counts from a Mantid file or from an array in a .npz file."""
     if path.suffix == ".npz":
         with np.load(path) as data:
             if key is None:
                 raise ValueError(f"Give the name of the array to use from {path}.")
             x_bins = data["x"] if "x" in data else data.get("x_bins")
-            return data[key], None, x_bins, None
+            return LoadedRun(data[key], None, x_bins, None, RunGeometry())
     from mantid.simpleapi import Load
 
     ws = Load(Filename=str(path), StoreInADS=False)
-    counts, shape, x_bins = workspace_counts(ws)
-    return counts, shape, x_bins, workspace_frames(ws)
+    return workspace_run(ws)
 
 
 def segmentation_figure(result: Segmentation, x_bins: np.ndarray):
@@ -1984,9 +2106,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--l2",
         type=float,
-        default=0.63,
+        default=None,
         help="The sample-detector distance used to convert a --normalised map from "
-        "time of flight to energy.",
+        "time of flight to energy (default: the instrument's).",
+    )
+    parser.add_argument(
+        "--instrument",
+        default=None,
+        help="The instrument the runs are from (default: the one their files name, "
+        f"or {get_instrument().name} for .npz arrays).",
     )
     parser.add_argument(
         "--sample-key",
@@ -2049,6 +2177,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if (args.normalised is None) == (args.sample is None or args.empty is None):
         parser.error("give either --sample and --empty, or --normalised")
+    if args.instrument is not None:
+        try:
+            get_instrument(args.instrument)
+        except ValueError as exc:
+            parser.error(str(exc))
     config = SegmentationConfig(
         **{
             name: getattr(args, name)
@@ -2059,32 +2192,41 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.normalised is not None:
         try:
-            transmission, uncertainty, map_shape, x_bins = load_normalised(
-                args.normalised, args.l2
-            )
+            run = load_normalised(args.normalised, args.l2, args.instrument)
         except Exception as exc:  # Mantid raises its own errors
             print(f"Error: could not load the map: {exc}", file=sys.stderr)
             return 1
-        shape = tuple(args.shape) if args.shape else map_shape
-        result = segment_normalised(transmission, uncertainty, shape, config)
+        x_bins, geometry = run.x_bins, run.geometry
+        shape = tuple(args.shape) if args.shape else run.shape
+        result = segment_normalised(run.transmission, run.uncertainty, shape, config)
     else:
         try:
-            sample, sample_shape, x_bins, sample_frames = _load_counts(
-                args.sample, args.sample_key
-            )
-            empty, _, _, empty_frames = _load_counts(args.empty, args.empty_key)
+            sample = _load_counts(args.sample, args.sample_key)
+            empty = _load_counts(args.empty, args.empty_key)
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: could not load the runs: {exc}", file=sys.stderr)
             return 1
-        shape = tuple(args.shape) if args.shape else sample_shape
+        x_bins, geometry = sample.x_bins, sample.geometry
+        shape = tuple(args.shape) if args.shape else sample.shape
         exposure = args.exposure
         if exposure is None:
             exposure = (
-                sample_frames / empty_frames if sample_frames and empty_frames else 1.0
+                sample.frames / empty.frames if sample.frames and empty.frames else 1.0
             )
         print(f"exposure of the sample run relative to the empty run: {exposure:.4f}")
-        result = segment(sample, empty, shape, config, exposure)
-    save_segmentation(args.output, result, x_bins)
+        result = segment(sample.counts, empty.counts, shape, config, exposure)
+    instrument = (
+        get_instrument(args.instrument)
+        if args.instrument is not None
+        else geometry.instrument or get_instrument()
+    )
+    save_segmentation(
+        args.output,
+        result,
+        x_bins,
+        instrument=instrument.name,
+        used_flight_path=geometry.flight_path or instrument.flight_path,
+    )
     print("\n".join(describe_segmentation(result)))
     if args.plot is not None:
         import matplotlib

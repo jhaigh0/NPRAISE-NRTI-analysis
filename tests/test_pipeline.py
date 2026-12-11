@@ -166,6 +166,35 @@ class RunTests(unittest.TestCase):
     def test_the_repr_is_short(self):
         self.assertLess(len(repr(self.result)), 200)
 
+    def test_arrays_are_from_the_default_instrument(self):
+        self.assertEqual(self.result.instrument, "ngem")
+        self.assertAlmostEqual(self.result.used_flight_path, 23.43)
+
+    def test_the_instrument_and_flight_path_are_saved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "regions.npz"
+            self.result.save(path)
+            arrays = load_sections(path)
+        self.assertEqual(str(arrays["instrument"]), "ngem")
+        self.assertAlmostEqual(float(arrays["used_flight_path"]), 23.43)
+        self.assertEqual(self.result.to_dict()["instrument"], "ngem")
+
+    def test_a_given_flight_path_of_the_conversion_is_used(self):
+        result = NRTIAnalysis(
+            sample=self.sample,
+            empty=self.empty,
+            x_bins=X_BINS,
+            used_flight_path=22.0,
+            flight_path=21.0,
+            pixel_map=False,
+        ).segment()
+        self.assertAlmostEqual(result.used_flight_path, 22.0)
+        self.assertAlmostEqual(result.energy_scale, (22.0 / 21.0) ** 2)
+
+    def test_an_unknown_instrument_is_refused_at_once(self):
+        with self.assertRaises(ValueError):
+            NRTIAnalysis(sample=self.sample, empty=self.empty, instrument="nothing")
+
     def test_a_known_flight_path_sets_the_energy_scale(self):
         result = NRTIAnalysis(
             sample=self.sample,

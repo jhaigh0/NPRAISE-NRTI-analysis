@@ -117,11 +117,19 @@ def load_and_process(run_no: int, name: str):
     return ws
 
 
-def convert_TOF_to_energy(ws, l2=0.6, output_name: str | None = None):
+def convert_TOF_to_energy(
+    ws, l2=0.6, output_name: str | None = None, source_distance: float = 22.8
+):
+    """Convert a workspace from time of flight to energy, on a fixed grid.
+
+    The source is moved to ``source_distance`` before the sample and the
+    detector bank to ``l2`` after it, so the flight path is their sum, and
+    the result is rebinned onto bins 0.5 % wide from 1 to 500 eV.
+    """
     ENERGY_REBIN_PARAMS = "1000,-0.005,500000"
     new_ws_title = f"{ws.name()}_energy" if output_name is None else output_name
     MoveInstrumentComponent(
-        Workspace=ws, ComponentName="source", Z=22.8, RelativePosition=False
+        Workspace=ws, ComponentName="source", Z=source_distance, RelativePosition=False
     )
     MoveInstrumentComponent(
         Workspace=ws, ComponentName="main-detector-bank", Z=l2, RelativePosition=False

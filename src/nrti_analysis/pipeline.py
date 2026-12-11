@@ -78,12 +78,13 @@ from nrti_analysis.analysis.element_search import (
 )
 from nrti_analysis.analysis.energy_calibration import (
     DEFAULT_FLIGHT_PATH_RANGE,
-    DEFAULT_USED_FLIGHT_PATH,
     ScaleEstimate,
     candidate_templates,
     segmentation_scale,
 )
 from nrti_analysis.analysis.segmentation import (
+    LoadedRun,
+    RunGeometry,
     Segmentation,
     SegmentationConfig,
     _load_counts,
@@ -96,9 +97,9 @@ from nrti_analysis.analysis.segmentation import (
     segment_normalised,
     segmentation_arrays,
     segmentation_figure,
-    workspace_counts,
-    workspace_frames,
+    workspace_run,
 )
+from nrti_analysis.instrument import Instrument, get_instrument
 
 __all__ = ["AnalysisResult", "NRTIAnalysis"]
 
@@ -107,8 +108,7 @@ __all__ = ["AnalysisResult", "NRTIAnalysis"]
 class NRTIAnalysis:
     """Every setting of an analysis, and :meth:`run` to carry it out.
 
-    All settings are keywords. Only the inputs are required; the defaults
-    of the rest suit the nGEM.
+    All settings are keywords, and only the inputs are required.
 
     **Inputs** (give ``sample`` and ``empty``, or ``normalised``)
 
@@ -132,7 +132,13 @@ class NRTIAnalysis:
             By default the ratio of their good frames, or 1 if they are
             not logged.
         l2: The sample-detector distance (m) used to convert a
-            ``normalised`` map from time of flight to energy.
+            ``normalised`` map from time of flight to energy. By default the
+            instrument's.
+        instrument: The instrument the runs are from: a name (see
+            :data:`nrti_analysis.instrument.INSTRUMENTS`) or an
+            :class:`~nrti_analysis.instrument.Instrument`. By default the one
+            the run's file names, or :data:`nrti_analysis.instrument.DEFAULT`
+            for arrays.
 
     **Segmentation** (see
     :class:`~nrti_analysis.analysis.segmentation.SegmentationConfig`, whose
@@ -154,7 +160,8 @@ class NRTIAnalysis:
         flight_path: The true flight path (m), when it is known. Not with
             ``calibrate``.
         used_flight_path: The flight path (m) the run was converted to
-            energy with.
+            energy with. By default the one the run's file holds, or the
+            instrument's.
         flight_path_range: The plausible true flight paths (m) searched
             by ``calibrate``.
         candidates: The elements whose templates are used. By default
@@ -207,7 +214,8 @@ class NRTIAnalysis:
     x_bins: np.ndarray | None = None
     shape: tuple[int, int] | None = None
     exposure: float | None = None
-    l2: float = 0.63
+    l2: float | None = None
+    instrument: str | Instrument | None = None
 
     # segmentation: the settings of SegmentationConfig, with its defaults
     # (tests/test_pipeline.py checks that the two stay the same)
@@ -237,7 +245,7 @@ class NRTIAnalysis:
     # energy axis
     calibrate: bool = False
     flight_path: float | None = None
-    used_flight_path: float = DEFAULT_USED_FLIGHT_PATH
+    used_flight_path: float | None = None
     flight_path_range: tuple[float, float] = DEFAULT_FLIGHT_PATH_RANGE
     candidates: Sequence[str] | None = None
 
@@ -269,6 +277,10 @@ class NRTIAnalysis:
             raise ValueError("Give calibrate or flight_path, not both.")
         if self.flight_path is not None and self.flight_path <= 0:
             raise ValueError("flight_path must be positive.")
+        if self.instrument is not None:
+            get_instrument(self.instrument)
+        if self.used_flight_path is not None and self.used_flight_path <= 0:
+            raise ValueError("used_flight_path must be positive.")
         if self.cnn_top < 1 or self.fit_max_elements < 1:
             raise ValueError("cnn_top and fit_max_elements must be at least 1.")
         # checks the segmentation settings now rather than part-way through run()
@@ -304,6 +316,8 @@ class NRTIAnalysis:
                 return value
             if isinstance(value, Path):
                 return str(value)
+            if isinstance(value, Instrument):
+                return value.name
             if isinstance(value, (tuple, list)) and all(
                 isinstance(v, (bool, int, float, str)) for v in value
             ):
@@ -351,36 +365,42 @@ class NRTIAnalysis:
         exposure = None
         if self.normalised is not None:
             source = _workspace(self.normalised)
-            if _is_workspace(source):
-                transmission, uncertainty, shape, x_bins = normalised_workspace(
-                    source, self.l2
-                )
-            else:
-                transmission, uncertainty, shape, x_bins = load_normalised(
-                    source, self.l2
-                )
+            read = normalised_workspace if _is_workspace(source) else load_normalised
+            run = read(source, self.l2, self.instrument)
+            x_bins, geometry = run.x_bins, run.geometry
             segmentation = segment_normalised(
-                transmission,
-                uncertainty,
-                self.shape or shape,
+                run.transmission,
+                run.uncertainty,
+                self.shape or run.shape,
                 self.segmentation_config(),
             )
         else:
-            sample, shape, x_bins, sample_frames = _counts(self.sample, self.sample_key)
-            empty, _, _, empty_frames = _counts(self.empty, self.empty_key)
+            sample = _counts(self.sample, self.sample_key)
+            empty = _counts(self.empty, self.empty_key)
+            x_bins, geometry = sample.x_bins, sample.geometry
             exposure = self.exposure
             if exposure is None:
                 exposure = (
-                    sample_frames / empty_frames
-                    if sample_frames and empty_frames
+                    sample.frames / empty.frames
+                    if sample.frames and empty.frames
                     else 1.0
                 )
             self._say(
                 f"exposure of the sample run relative to the empty run: {exposure:.4f}"
             )
             segmentation = segment(
-                sample, empty, self.shape or shape, self.segmentation_config(), exposure
+                sample.counts,
+                empty.counts,
+                self.shape or sample.shape,
+                self.segmentation_config(),
+                exposure,
             )
+        instrument = (
+            get_instrument(self.instrument)
+            if self.instrument is not None
+            else geometry.instrument or get_instrument()
+        )
+        used = self.used_flight_path or geometry.flight_path or instrument.flight_path
         if self.x_bins is not None:
             x_bins = np.asarray(self.x_bins, dtype=float)
         if x_bins is None:
@@ -390,7 +410,7 @@ class NRTIAnalysis:
 
         scale = 1.0
         if self.flight_path is not None:
-            scale = (self.used_flight_path / self.flight_path) ** 2
+            scale = (used / self.flight_path) ** 2
         return AnalysisResult(
             segmentation=segmentation,
             x_bins=x_bins,
@@ -398,6 +418,8 @@ class NRTIAnalysis:
             exposure=exposure,
             energy_scale=scale,
             flight_path=self.flight_path,
+            instrument=instrument.name,
+            used_flight_path=used,
             settings=self.settings(),
         )
 
@@ -417,17 +439,18 @@ class NRTIAnalysis:
         """
         templates = self._templates(result.x_bins, with_cnn_classes=True)
         self._say("finding the energy scale")
+        used = result.used_flight_path or get_instrument(result.instrument).flight_path
         estimate = segmentation_scale(
             result.arrays(),
             templates,
             flight_path_range=self.flight_path_range,
-            used_flight_path=self.used_flight_path,
+            used_flight_path=used,
         )
         return replace(
             result,
             sections=section_records(result.arrays()),
             energy_scale=estimate.scale,
-            flight_path=float(self.used_flight_path / np.sqrt(estimate.scale)),
+            flight_path=float(used / np.sqrt(estimate.scale)),
             scale_estimate=estimate,
             cnn_classes=None,
             settings=self.settings(),
@@ -572,6 +595,9 @@ class AnalysisResult:
         flight_path: The true flight path that gives it, in metres.
         scale_estimate: The calibration's details, when it was run.
         cnn_classes: The CNN's classes, when it was run.
+        instrument: The name of the instrument the run is from.
+        used_flight_path: The flight path the run's energies were converted
+            with, in metres.
         settings: The settings of the analysis.
     """
 
@@ -583,6 +609,8 @@ class AnalysisResult:
     flight_path: float | None = None
     scale_estimate: ScaleEstimate | None = None
     cnn_classes: list[str] | None = None
+    instrument: str | None = None
+    used_flight_path: float | None = None
     settings: dict = field(default_factory=dict)
 
     def __repr__(self) -> str:
@@ -601,7 +629,12 @@ class AnalysisResult:
 
     def arrays(self) -> dict[str, np.ndarray]:
         """The segmentation as the arrays saved by :meth:`save`."""
-        return segmentation_arrays(self.segmentation, self.x_bins)
+        return segmentation_arrays(
+            self.segmentation,
+            self.x_bins,
+            instrument=self.instrument,
+            used_flight_path=self.used_flight_path,
+        )
 
     @property
     def section_map(self) -> np.ndarray:
@@ -648,6 +681,10 @@ class AnalysisResult:
         result = {
             "settings": self.settings,
             "exposure": self.exposure,
+            "instrument": self.instrument,
+            "used_flight_path": None
+            if self.used_flight_path is None
+            else round(self.used_flight_path, 4),
             "energy_scale": round(self.energy_scale, 5),
             "flight_path": None
             if self.flight_path is None
@@ -663,7 +700,13 @@ class AnalysisResult:
 
     def save(self, path: str | Path) -> None:
         """Save the segmentation as a ``.npz``, readable by ``nrti-classify``."""
-        save_segmentation(path, self.segmentation, self.x_bins)
+        save_segmentation(
+            path,
+            self.segmentation,
+            self.x_bins,
+            instrument=self.instrument,
+            used_flight_path=self.used_flight_path,
+        )
 
     def save_json(self, path: str | Path) -> None:
         """Save :meth:`to_dict` as JSON."""
@@ -707,15 +750,11 @@ def _workspace(value):
     return value
 
 
-def _counts(value, key: str | None):
-    """The counts of a run, its detector shape, bin edges and good frames.
-
-    The shape, edges and frames are None when the run does not hold them.
-    """
+def _counts(value, key: str | None) -> LoadedRun:
+    """The counts of a run, and what its file or workspace says about them."""
     value = _workspace(value)
     if _is_workspace(value):
-        counts, shape, x_bins = workspace_counts(value)
-        return counts, shape, x_bins, workspace_frames(value)
+        return workspace_run(value)
     if isinstance(value, (str, Path)):
         return _load_counts(Path(value), key)
-    return np.asarray(value, dtype=float), None, None, None
+    return LoadedRun(np.asarray(value, dtype=float), None, None, None, RunGeometry())

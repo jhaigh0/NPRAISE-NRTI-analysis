@@ -63,12 +63,12 @@ import numpy as np
 
 from nrti_analysis.analysis.energy_calibration import (
     DEFAULT_FLIGHT_PATH_RANGE,
-    DEFAULT_USED_FLIGHT_PATH,
     GridTemplates,
     estimate_scale,
     flight_path,
     rescale,
     scales_for,
+    used_flight_path_of,
 )
 
 # The energy range searched, in eV, or None for the whole of the run.
@@ -415,8 +415,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--used-flight-path",
         type=float,
-        default=DEFAULT_USED_FLIGHT_PATH,
-        help="The flight path the runs were converted to energy with, in metres.",
+        default=None,
+        help="The flight path the runs were converted to energy with, in metres "
+        "(default: the one saved with each segmentation).",
     )
     parser.add_argument("--sigma", type=float, default=DEFAULT_SIGMA)
     parser.add_argument("--max-elements", type=int, default=DEFAULT_MAX_ELEMENTS)
@@ -431,17 +432,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("give one --flight-path, or one per segmentation file")
 
     templates_of = GridTemplates(args.candidates)
-    trial_scales = scales_for(DEFAULT_FLIGHT_PATH_RANGE, args.used_flight_path)
 
     results = {}
     for index, path in enumerate(args.segmentation):
         scale = 1.0
         try:
+            used = args.used_flight_path or used_flight_path_of(path)
             with np.load(path) as data:
                 templates, _generator = templates_of(data["x_bins"])
             if args.flight_path is not None:
                 length = args.flight_path[0 if len(args.flight_path) == 1 else index]
-                scale = (args.used_flight_path / length) ** 2
+                scale = (used / length) ** 2
             elif not args.no_calibrate:
                 with np.load(path) as data:
                     estimate = estimate_scale(
@@ -449,8 +450,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         np.asarray(data["spectra_uncertainties"], dtype=float),
                         segmentation_centres(data["x_bins"]),
                         templates,
-                        scales=trial_scales,
-                        used_flight_path=args.used_flight_path,
+                        scales=scales_for(DEFAULT_FLIGHT_PATH_RANGE, used),
+                        used_flight_path=used,
                         skip=np.asarray(data["open_beam"], dtype=bool),
                     )
                 scale = estimate.scale
@@ -466,7 +467,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         print(
             f"\n{path.name}: energy scale {scale:.4f} "
-            f"(flight path {flight_path(scale, args.used_flight_path):.2f} m)"
+            f"(flight path {flight_path(scale, used):.2f} m)"
         )
         for record in records:
             head = f"  section {record['region']} ({record['pixels']} px)"
@@ -483,7 +484,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"{head}: open beam")
         results[str(path)] = {
             "energy_scale": round(scale, 5),
-            "flight_path": round(flight_path(scale, args.used_flight_path), 4),
+            "flight_path": round(flight_path(scale, used), 4),
             "sections": records,
         }
     print(

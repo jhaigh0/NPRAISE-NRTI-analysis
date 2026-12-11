@@ -9,6 +9,7 @@ it runs, for when one is needed on its own.
 :maxdepth: 1
 
 pipeline
+instrument
 segmentation
 candidates
 fit
