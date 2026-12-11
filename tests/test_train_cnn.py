@@ -114,6 +114,21 @@ class CheckpointTests(unittest.TestCase):
             save_model(self.model, path, self.classes, metadata={"accuracy": 0.95})
             self.assertEqual(_header(path)["metadata"]["accuracy"], 0.95)
 
+    def test_the_instrument_is_kept(self):
+        from nrti_analysis.analysis.cnn import instrument_warning
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cnn.safetensors"
+            save_model(self.model, path, self.classes)
+            default, _ = load_model(path)
+            save_model(self.model, path, self.classes, instrument="other")
+            other, _ = load_model(path)
+        self.assertEqual(default.instrument, "ngem")
+        self.assertEqual(other.instrument, "other")
+        self.assertIsNone(instrument_warning(default, "ngem"))
+        self.assertIsNone(instrument_warning(default, None))
+        self.assertIn("other", instrument_warning(other, "ngem"))
+
     def test_the_pool_is_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "cnn.safetensors"

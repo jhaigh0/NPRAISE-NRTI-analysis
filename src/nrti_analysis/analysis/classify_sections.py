@@ -46,10 +46,16 @@ from pathlib import Path
 
 import numpy as np
 
-from nrti_analysis.analysis.cnn import load_model, member_probabilities, predict
+from nrti_analysis.analysis.cnn import (
+    instrument_warning,
+    load_model,
+    member_probabilities,
+    predict,
+)
 from nrti_analysis.analysis.element_search import search_sections
 from nrti_analysis.analysis.energy_calibration import (
     GridTemplates,
+    instrument_name_of,
     rescale,
     segmentation_scale,
     used_flight_path_of,
@@ -565,6 +571,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not build the templates: {exc}", file=sys.stderr)
                 return 2
+        if model is not None:
+            warning = instrument_warning(model, instrument_name_of(path))
+            if warning is not None:
+                print(f"Warning: {path}: {warning}", file=sys.stderr)
         if args.flight_path is not None:
             length = args.flight_path[0 if len(args.flight_path) == 1 else index]
             scale = (used / length) ** 2

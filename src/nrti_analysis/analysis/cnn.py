@@ -15,11 +15,14 @@ from pathlib import Path
 
 import numpy as np
 
+from nrti_analysis.instrument import get_instrument
+
 __all__ = [
     "FEATURES",
     "Ensemble",
     "build_model",
     "bundled_models",
+    "instrument_warning",
     "load_model",
     "member_probabilities",
     "predict",
@@ -184,6 +187,7 @@ def save_model(
     *,
     metadata: dict | None = None,
     thresholds: Sequence[float] | None = None,
+    instrument: str | None = None,
 ) -> Path:
     """Save a trained network to a ``.safetensors`` file.
 
@@ -206,6 +210,9 @@ def save_model(
         thresholds: The per-class thresholds of a multi-label network,
             calibrated when it was trained, used when no threshold is given
             to classify with.
+        instrument: The name of the instrument whose resolution and binning
+            the network was trained for. By default
+            :data:`nrti_analysis.instrument.DEFAULT`.
 
     Returns:
         The path that was written.
@@ -226,6 +233,7 @@ def save_model(
         "features": getattr(first, "feature_kind", "ratio"),
         "members": len(members),
         "ensemble": isinstance(model, Ensemble),
+        "instrument": instrument or get_instrument().name,
         "metadata": dict(metadata or {}),
     }
     if thresholds is not None:
@@ -301,7 +309,9 @@ def load_model(path: str | Path):
     Returns:
         The network (or :class:`Ensemble`), ready to predict, and the
         names of its classes. The network's ``thresholds`` are the
-        per-class thresholds saved with it, or None.
+        per-class thresholds saved with it, or None, and its ``instrument``
+        the name of the instrument it was trained for (the default
+        instrument for a network saved without one).
 
     Raises:
         FileNotFoundError: If there is no such file or shipped network.
@@ -328,7 +338,28 @@ def load_model(path: str | Path):
     model = Ensemble(members) if header.get("ensemble") else members[0]
     thresholds = header.get("thresholds")
     model.thresholds = None if thresholds is None else np.asarray(thresholds, float)
+    model.instrument = header.get("instrument", get_instrument().name)
     return model, list(header["classes"])
+
+
+def instrument_warning(model, instrument: str | None) -> str | None:
+    """A warning when a run is not from the instrument a network was trained for.
+
+    Args:
+        model: A network from :func:`load_model`.
+        instrument: The name of the run's instrument, or None if unknown.
+
+    Returns:
+        The warning, or None when the two agree or either is unknown.
+    """
+    trained = getattr(model, "instrument", None)
+    if instrument is None or trained is None or instrument == trained:
+        return None
+    return (
+        f"The network was trained for the {trained} instrument, but the run is "
+        f"from {instrument}: its resolution differs, so the network's answers "
+        "may be wrong."
+    )
 
 
 def bundled_models() -> list[str]:

@@ -53,6 +53,7 @@ energy bins.
 from __future__ import annotations
 
 import json
+import warnings
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
@@ -470,6 +471,11 @@ class NRTIAnalysis:
             ValueError: If no ``cnn_model`` is set.
         """
         model, classes = self._model()
+        from nrti_analysis.analysis.cnn import instrument_warning
+
+        warning = instrument_warning(model, result.instrument)
+        if warning is not None:
+            warnings.warn(warning, stacklevel=2)
         self._say("classifying with the CNN")
         sections = classify_sections(
             result.arrays(),
