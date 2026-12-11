@@ -77,6 +77,30 @@ that label instead, installed with `-c mantid/label/dev`. The upload needs
 an anaconda.org API token, stored as the repository secret
 `ANACONDA_API_KEY`.
 
+## Adding an instrument
+
+An instrument is an {class}`~nrti_analysis.instrument.Instrument` in
+`src/nrti_analysis/instrument.py`, added to `INSTRUMENTS`. It needs:
+
+- **`mantid_name`:** the instrument's name in its Mantid files, by which a
+  run is recognised.
+- **`source_distance` and `detector_distance`:** the geometry its runs are
+  converted to energy with, used when a run's file has none.
+- **`time_bin` and `moderator_pulse`:** the raw time-of-flight bin width and
+  the moderator's pulse width.
+- **`detector_width`:** the detector's own resolution. Measure it from a
+  gold-foil run with `scripts/calibrate_resolution.py`, which fits the
+  60.29 eV resonance.
+- **`detector_bank`:** the Mantid component whose pixels make the image.
+- **`flux`:** an empty-beam run of the instrument (an `.npz` of `x_bins`
+  and `counts`), used where a run has no empty run of its own.
+
+Runs from Mantid files of that instrument then use it automatically. The
+segmentation defaults were chosen on 128 × 128 pixel images; check them on
+the new detector's data, especially `pool`, `smoothing` and
+`min_region_pixels`. A CNN must be trained for the new instrument's
+resolution.
+
 ## The candidate table
 
 `src/nrti_analysis/analysis/visible_cross_sections.npz` holds the

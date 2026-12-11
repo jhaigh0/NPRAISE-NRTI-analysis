@@ -24,6 +24,9 @@ trained on is either missed or reported as one it knows. Use the
 [fit](fit.md) to look for anything else.
 :::
 
+A network is also trained for one instrument's resolution and binning,
+which is saved with it. A run from another instrument gives a warning.
+
 ## The answer
 
 Each output is the independent probability that one element is present, so

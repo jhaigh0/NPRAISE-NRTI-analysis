@@ -56,6 +56,29 @@ error instead, for example on a machine without internet access.
 The cache holds the ENDF templates and broadening matrices, which are slow
 to make. It can be deleted at any time.
 
+## Instruments
+
+Most of what the analysis needs to know about the instrument comes from the
+run itself:
+
+- the energy bins, from the run;
+- the shape of the flux, from the empty run;
+- the flight path the energies were converted with, from the geometry in
+  the run's file.
+
+The rest, the parts of the energy resolution that belong to the detector
+and the beamline, comes from a description of the instrument
+({class}`~nrti_analysis.instrument.Instrument`). The instrument is
+recognised from the run's file. For runs given as arrays, or to choose
+another, name it:
+
+```python
+NRTIAnalysis(sample=counts, empty=empty_counts, x_bins=edges, instrument="ngem")
+```
+
+or `nrti-segment --instrument ngem`. The instruments known so far are
+listed in {data}`~nrti_analysis.instrument.INSTRUMENTS`.
+
 ## Next steps
 
 - [Analysing a run](examples/python.md): the whole analysis in a few lines

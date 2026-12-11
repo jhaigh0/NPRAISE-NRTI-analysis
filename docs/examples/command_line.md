@@ -31,7 +31,7 @@ nrti-classify --segmentation regions.npz --calibrate --fit --output results.json
 
 ```text
 regions.npz
-  energies divided by 1.0378 (flight path 22.999 m)
+  energies divided by 1.0378 (flight path 23.000 m)
   section 0 (1558 px) [looks like 0.93 x section 1 + 0.08 x section 2]
     fit: Ta(165996) (reduced chi2 139.7 -> 5.1)
   section 1 (579 px) [looks like 0.91 x section 0 + 0.09 x section 2]

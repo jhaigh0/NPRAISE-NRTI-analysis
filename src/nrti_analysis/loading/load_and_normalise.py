@@ -176,6 +176,11 @@ def convert_TOF_to_energy_at_l2_values(ws, l2_values, name_prefix: str = "l2"):
 
 
 def get_ngem_from_INES_run_number(run_no: int):
+    """The raw event files of an nGEM run on INES, from the ISIS data share.
+
+    Only for nGEM data at ISIS: the share's folder layout is the nGEM's, and
+    on Linux the data is expected where IDAaaS mounts it.
+    """
     if platform.startswith("win"):
         data_base_dir = Path("//isis.cclrc.ac.uk/Shares/nGEM-Imaging/DATA/")
     elif platform.startswith("linux"):

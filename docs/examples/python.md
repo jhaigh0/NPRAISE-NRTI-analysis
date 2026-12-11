@@ -48,7 +48,7 @@ region 1 looks like 0.91 x region 0 + 0.09 x region 2 (chi2/dof 1.04); kept as a
 sections, as groups of regions: [[0, 1], [2]]
 section map, pixels per section: {0: 2360, 1: 946, 2: 128}, mixed: 59
 median pixel chi2/dof: 1.03
-energies divided by 1.0378 (flight path 22.999 m)
+energies divided by 1.0378 (flight path 23.000 m)
 
   section 0 (1558 px) [looks like 0.93 x section 1 + 0.08 x section 2]
     fit: Ta(165996) (reduced chi2 139.7 -> 5.1)

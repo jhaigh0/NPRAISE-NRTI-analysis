@@ -22,13 +22,16 @@ matters as much as the method.
 4. The minimum of the summed profile is the scale, and the scatter between
    the sections is its error.
 
-The trial scales cover flight paths of 22.8 to 23.7 m (`flight_path_range`),
-for runs converted with 23.43 m (`used_flight_path`). The result is in
+The trial scales run from 0.94 to 1.06, a flight path wrong by up to 3 %
+either way. Give `flight_path_range=` (`--flight-path-range`) to search a
+range of flight paths in metres instead. The flight path the run was
+converted with is read from its file (or given as `used_flight_path=`),
+and the true one follows from the scale. The result is in
 {attr}`~nrti_analysis.AnalysisResult.flight_path` and
 {attr}`~nrti_analysis.AnalysisResult.energy_scale`, and in the summary:
 
 ```text
-energies divided by 1.0378 (flight path 22.999 m)
+energies divided by 1.0378 (flight path 23.000 m)
 ```
 
 When the true flight path is already known, give it as `flight_path=`
@@ -42,9 +45,9 @@ changes the energy axis, so it clears the answers of the CNN and the fit.
 The calibration and the fit only try the elements that could be seen in the
 run's energy range. An element is a candidate when a sample of it up to 0.3
 atoms per barn thick would give the spectrum a shape clearly ($5\sigma$)
-not flat. That counts the wings of strong resonances outside the range as
-well as dips inside it, so an element can be a candidate without a dip in
-the range.
+not flat, with the run's own flux (its empty run). That counts the wings
+of strong resonances outside the range as well as dips inside it, so an
+element can be a candidate without a dip in the range.
 
 The test is looked up in a table shipped with the package: every element's
 cross-section as the instrument sees it, from 0.1 eV to 20 keV. Looking up a
