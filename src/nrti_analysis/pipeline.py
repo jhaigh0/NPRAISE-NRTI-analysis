@@ -437,7 +437,7 @@ class NRTIAnalysis:
             A copy of ``result`` with the energy scale, the flight path and
             the scale estimate set.
         """
-        templates = self._templates(result.x_bins, with_cnn_classes=True)
+        templates = self._templates(result, with_cnn_classes=True)
         self._say("finding the energy scale")
         used = result.used_flight_path or get_instrument(result.instrument).flight_path
         estimate = segmentation_scale(
@@ -504,7 +504,7 @@ class NRTIAnalysis:
             (``"fit"``, or ``"fit_error"`` if it failed). Any answers of the
             CNN in ``result`` are kept.
         """
-        templates = self._templates(result.x_bins, with_cnn_classes=False)
+        templates = self._templates(result, with_cnn_classes=False)
         self._say("fitting the sections")
         found = search_sections(
             result.arrays(),
@@ -543,26 +543,38 @@ class NRTIAnalysis:
             self._cache[key] = load_model(self.cnn_model)
         return self._cache[key]
 
-    def _templates(self, x_bins: np.ndarray, *, with_cnn_classes: bool) -> dict:
-        """The ENDF templates of the candidate elements on a grid, built once.
+    def _templates(self, result: AnalysisResult, *, with_cnn_classes: bool) -> dict:
+        """The ENDF templates of the candidate elements of a run, built once.
 
-        The calibration adds the CNN's classes to the candidates, so that a
-        class without a resonance in range is not lined up with another
-        element's dips; the fit uses the candidates alone, so that it does
-        not depend on the CNN.
+        The candidates are the elements that could be seen with the run's own
+        flux (its empty run), and the templates have the resolution of its
+        instrument and flight path. The calibration adds the CNN's classes to
+        the candidates, so that a class without a resonance in range is not
+        lined up with another element's dips; the fit uses the candidates
+        alone, so that it does not depend on the CNN.
         """
-        edges = np.ascontiguousarray(x_bins, dtype=float)
+        edges = np.ascontiguousarray(result.x_bins, dtype=float)
+        instrument = get_instrument(result.instrument)
+        flight_path = result.used_flight_path or instrument.flight_path
         if self.candidates is not None:
             candidates = list(self.candidates)
         else:
-            candidates = candidates_for(edges)
+            candidates = candidates_for(edges, flux=result.flux)
             if with_cnn_classes and self.cnn_model is not None:
                 classes = self._model()[1]
                 candidates = list(dict.fromkeys(candidates + list(classes)))
-        key = ("templates", edges.tobytes(), tuple(candidates))
+        key = (
+            "templates",
+            edges.tobytes(),
+            instrument,
+            round(flight_path, 4),
+            tuple(candidates),
+        )
         if key not in self._cache:
             self._say(f"building the ENDF templates of {len(candidates)} elements")
-            self._cache[key], _ = candidate_templates(edges, candidates)
+            self._cache[key], _ = candidate_templates(
+                edges, candidates, instrument=instrument, flight_path=flight_path
+            )
         return self._cache[key]
 
     def _threshold(self):
@@ -646,6 +658,13 @@ class AnalysisResult:
         if self.segmentation.section_labels is not None:
             return self.segmentation.section_labels
         return self.segmentation.labels
+
+    @property
+    def flux(self) -> np.ndarray:
+        """The counts of the empty run in each bin, summed over the sections."""
+        return np.asarray(
+            [s.empty for s in self.segmentation.spectra], dtype=float
+        ).sum(axis=0)
 
     @property
     def energies(self) -> np.ndarray:

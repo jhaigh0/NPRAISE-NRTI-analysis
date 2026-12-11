@@ -52,6 +52,37 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(other.flight_path, 21.0)
 
 
+class ResolutionTests(unittest.TestCase):
+    def test_a_configuration_takes_the_instruments_resolution(self):
+        from nrti_analysis.analysis.synthesize import SynthesisConfig
+
+        config = SynthesisConfig.for_instrument("ngem", flight_path=22.0)
+        self.assertEqual(config.detector_width, NGEM.detector_width)
+        self.assertEqual(config.moderator_pulse, NGEM.moderator_pulse)
+        self.assertEqual(config.time_bin, NGEM.time_bin)
+        self.assertEqual(config.flight_path, 22.0)
+        self.assertEqual(SynthesisConfig.for_instrument().flight_path, 23.43)
+
+    def test_the_default_configuration_is_the_default_instruments(self):
+        from nrti_analysis.analysis.synthesize import SynthesisConfig
+
+        default, preset = SynthesisConfig(), SynthesisConfig.for_instrument()
+        for name in ("detector_width", "flight_path", "time_bin", "moderator_pulse"):
+            self.assertEqual(getattr(default, name), getattr(preset, name), name)
+
+    def test_a_flux_on_the_runs_own_bins_is_its_shape(self):
+        from nrti_analysis.analysis.synthesize import load_flux
+
+        centres = np.geomspace(1.0, 500.0, 50)
+        counts = 100.0 * centres**-0.5
+        counts[10] = 0.0
+        shape = load_flux(counts, centres)
+        self.assertAlmostEqual(float(np.median(shape)), 1.0)
+        self.assertGreater(shape[10], 0.0)
+        with self.assertRaises(ValueError):
+            load_flux(counts[:-1], centres)
+
+
 class SavedFlightPathTests(unittest.TestCase):
     def _saved(self, **arrays):
         folder = tempfile.TemporaryDirectory()

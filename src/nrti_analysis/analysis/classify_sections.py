@@ -561,7 +561,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         if args.calibrate or args.fit:
             try:
-                templates, _ = templates_of(load_sections(path)["x_bins"])
+                templates, _ = templates_of.of_segmentation(path)
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not build the templates: {exc}", file=sys.stderr)
                 return 2

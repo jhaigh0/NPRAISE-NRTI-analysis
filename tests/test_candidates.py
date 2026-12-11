@@ -51,6 +51,22 @@ class SyntheticTableTests(unittest.TestCase):
         x_bins = np.geomspace(1.0e3, 5.0e7, 400)  # 1 eV to 50 keV
         self.assertEqual(candidates_for(x_bins, table=self.table), ["Aa", "Cc"])
 
+    def test_the_flux_decides_how_faint_a_dip_can_be(self):
+        # Cc's dip at 5 keV is seen with a flat flux, but not when the run
+        # has almost no neutrons there
+        x_bins = np.geomspace(1.0e6, 1.0e7, 200)  # 1 to 10 keV, in meV
+        centres = np.sqrt(x_bins[1:] * x_bins[:-1]) / 1000.0
+        flat = np.ones(centres.size)
+        starved = np.where(np.abs(centres - 5000.0) < 500.0, 1.0e-6, 1.0)
+        self.assertEqual(candidates_for(x_bins, table=self.table, flux=flat), ["Cc"])
+        self.assertEqual(candidates_for(x_bins, table=self.table, flux=starved), [])
+
+    def test_a_flux_with_empty_bins_is_filled_in(self):
+        x_bins = np.geomspace(1.0e6, 1.0e7, 200)
+        flux = np.ones(199)
+        flux[::7] = 0.0
+        self.assertEqual(candidates_for(x_bins, table=self.table, flux=flux), ["Cc"])
+
     def test_a_range_outside_the_table_is_refused(self):
         with self.assertRaises(ValueError):
             visible_elements(1.0e5, 1.0e6, table=self.table)

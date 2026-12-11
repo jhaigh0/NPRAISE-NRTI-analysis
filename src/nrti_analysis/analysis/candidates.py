@@ -96,7 +96,7 @@ def visible_elements(
     sigma: float = SIGMA,
     counts: float = COUNTS,
     table: str | Path | None = None,
-    flux: str | Path | None = None,
+    flux: str | Path | tuple[np.ndarray, np.ndarray] | None = None,
 ) -> list[str]:
     """The elements that could be seen in a run covering ``low`` to ``high`` eV.
 
@@ -110,9 +110,10 @@ def visible_elements(
             sample absorbs anything.
         table: The table of cross-sections. The shipped one
             (:data:`TABLE_PATH`) is used by default.
-        flux: The empty-beam run that gives the shape of the flux, as in
-            :func:`~nrti_analysis.analysis.synthesize.load_flux`. The
-            shipped one is used by default.
+        flux: The shape of the flux: an empty-beam run as in
+            :func:`~nrti_analysis.analysis.synthesize.load_flux`, or a pair
+            of the energies (eV) and the counts of an empty run at them.
+            The default instrument's is used by default.
 
     Returns:
         The elements, in order of atomic number.
@@ -133,7 +134,10 @@ def visible_elements(
             f"cross-sections ({edges[0]:g} to {edges[-1]:g} eV)."
         )
     sections = cross_section[:, keep]
-    shape = load_flux(DEFAULT_FLUX_PATH if flux is None else flux, centres[keep])
+    if isinstance(flux, tuple):
+        shape = _interpolated_flux(*flux, centres[keep])
+    else:
+        shape = load_flux(DEFAULT_FLUX_PATH if flux is None else flux, centres[keep])
 
     densities = np.logspace(-9.0, np.log10(max_density), 101)
     found = []
@@ -144,7 +148,12 @@ def visible_elements(
     return found
 
 
-def candidates_for(x_bins: np.ndarray, *, table: str | Path | None = None) -> list[str]:
+def candidates_for(
+    x_bins: np.ndarray,
+    *,
+    table: str | Path | None = None,
+    flux: np.ndarray | None = None,
+) -> list[str]:
     """The candidate elements of a run, from the energies its bins cover.
 
     The part of the run outside the table is left out of the test.
@@ -153,6 +162,8 @@ def candidates_for(x_bins: np.ndarray, *, table: str | Path | None = None) -> li
         x_bins: The edges of the run's energy bins, in meV.
         table: The table of cross-sections. The shipped one
             (:data:`TABLE_PATH`) is used by default.
+        flux: The counts of the run's empty run in each bin, which give the
+            shape of its flux. By default the default instrument's flux.
 
     Returns:
         The elements that could be seen in the run, in order of atomic
@@ -163,7 +174,29 @@ def candidates_for(x_bins: np.ndarray, *, table: str | Path | None = None) -> li
     _, table_edges, _ = _table(str(table or TABLE_PATH))
     low = max(float(centres.min()), float(table_edges[0]))
     high = min(float(centres.max()), float(table_edges[-1]))
-    return visible_elements(low, high, table=table)
+    pair = None if flux is None else (centres, np.asarray(flux, dtype=float))
+    return visible_elements(low, high, table=table, flux=pair)
+
+
+def _interpolated_flux(
+    energies: np.ndarray, counts: np.ndarray, centres: np.ndarray
+) -> np.ndarray:
+    """A flux given at some energies, on others, scaled so its median is one.
+
+    The flux is interpolated in log-log over the positive counts, and held
+    at its end values beyond them.
+    """
+    energies = np.asarray(energies, dtype=float)
+    counts = np.asarray(counts, dtype=float)
+    if energies.shape != counts.shape:
+        raise ValueError("The flux must have one count per energy.")
+    positive = counts > 0.0
+    if positive.sum() < 2:
+        raise ValueError("The flux has too few positive bins.")
+    flux = np.exp(
+        np.interp(np.log(centres), np.log(energies[positive]), np.log(counts[positive]))
+    )
+    return flux / np.median(flux)
 
 
 def _visible(transmission, densities, flux, counts, sigma, max_density) -> bool:

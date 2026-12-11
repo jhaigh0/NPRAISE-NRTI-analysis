@@ -49,6 +49,7 @@ from nrti_analysis.endf_data.templates import (
     build_fine_isotope_templates,
     build_fine_templates,
 )
+from nrti_analysis.instrument import NGEM
 
 from .broadening_cache import (
     BroadeningKey,
@@ -127,8 +128,8 @@ DEFAULT_DETECTOR_WIDTHS = (
 # The distance from the moderator to the sample, in metres, and the
 # sample-detector distance, in metres. The flight path of the
 # instrument is the sum of the two.
-DEFAULT_MODERATOR_DISTANCE = 22.8
-DEFAULT_L2 = 0.63
+DEFAULT_MODERATOR_DISTANCE = NGEM.source_distance
+DEFAULT_L2 = NGEM.detector_distance
 
 # The flight path of the instrument, in metres, and the width of a time of
 # flight bin, in seconds. These give the resolution of the measurement.
@@ -139,7 +140,7 @@ DEFAULT_L2 = 0.63
 # distance, so the path that the conversion uses is 23.43 m, and that is
 # the path the resolution has to be worked out from.
 DEFAULT_FLIGHT_PATH = DEFAULT_MODERATOR_DISTANCE + DEFAULT_L2
-DEFAULT_TIME_BIN = 1.0e-6
+DEFAULT_TIME_BIN = NGEM.time_bin
 
 # The width of the initial neutron pulse, in seconds.
 #
@@ -153,7 +154,7 @@ DEFAULT_TIME_BIN = 1.0e-6
 # The value is the one quoted for the INES beamline of the ISIS Neutron
 # and Muon Source in Marcucci et al., Scientific Reports 15, 19344
 # (2025), which is the instrument this data was measured on.
-DEFAULT_MODERATOR_PULSE = 400.0e-9
+DEFAULT_MODERATOR_PULSE = NGEM.moderator_pulse
 
 # The width of the analysis grid, in log energy. The pipeline rebins the
 # data onto a grid of bins that are 0.5 % wide, which averages the

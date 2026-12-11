@@ -48,6 +48,7 @@ from nrti_analysis.analysis.fit_endf import (
     _flight_resolution,
     _rebin_resolution,
 )
+from nrti_analysis.instrument import NGEM
 
 __all__ = [
     "FORWARD_DETECTOR_WIDTH",
@@ -66,7 +67,7 @@ __all__ = [
 # :mod:`nrti_analysis.analysis.fit_endf` (0.674 %), which was measured with
 # the resolution applied to the cross-section, and which belongs with
 # that model only.
-FORWARD_DETECTOR_WIDTH = 0.00775
+FORWARD_DETECTOR_WIDTH = NGEM.detector_width
 
 
 def log_step(energies: np.ndarray) -> float:

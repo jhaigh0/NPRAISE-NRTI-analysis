@@ -54,7 +54,7 @@ class Instrument:
             pixels make the image.
         flux: An empty-beam run of the instrument (``.npz``) whose spectrum
             gives the shape of its flux, used where a run has no empty run
-            of its own.
+            of its own, or None to take the flux as flat.
     """
 
     name: str
@@ -65,7 +65,7 @@ class Instrument:
     moderator_pulse: float
     detector_width: float
     detector_bank: str
-    flux: Path
+    flux: Path | None
 
     @property
     def flight_path(self) -> float:

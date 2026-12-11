@@ -120,6 +120,19 @@ class GridTemplatesTests(unittest.TestCase):
             generator.config.rebin_width, np.log(edges[1] / edges[0]), places=9
         )
 
+    def test_the_templates_have_the_runs_flight_path_and_instrument(self):
+        from nrti_analysis.analysis.energy_calibration import GridTemplates
+        from nrti_analysis.instrument import NGEM
+
+        edges = np.geomspace(1000.0, 500000.0, 301)
+        templates_of = GridTemplates(["Au"])
+        _, generator = templates_of(edges, flight_path=22.0)
+        self.assertEqual(generator.config.flight_path, 22.0)
+        self.assertEqual(generator.config.detector_width, NGEM.detector_width)
+        # another flight path is another resolution, so other templates
+        _, other = templates_of(edges, flight_path=23.0)
+        self.assertIsNot(other, generator)
+
 
 if __name__ == "__main__":
     unittest.main()

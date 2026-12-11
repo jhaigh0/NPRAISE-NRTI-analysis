@@ -37,7 +37,7 @@ from pathlib import Path
 import numpy as np
 
 from nrti_analysis.analysis.candidates import candidates_for
-from nrti_analysis.instrument import get_instrument
+from nrti_analysis.instrument import Instrument, get_instrument
 
 # The flight path a run was converted with, when it does not say: that of
 # the default instrument.
@@ -115,6 +115,32 @@ def rescale(spectra: np.ndarray, centres: np.ndarray, scale: float) -> np.ndarra
         [np.interp(target, log_centres, row, left=np.nan, right=np.nan) for row in flat]
     )
     return result[0] if spectra.ndim == 1 else result
+
+
+def run_flux(source) -> np.ndarray | None:
+    """The counts of a segmentation's empty run in each bin, or None.
+
+    These are the empty counts of its regions, summed: the shape of the
+    run's own flux.
+
+    Args:
+        source: The ``.npz`` file written by ``save_segmentation``, or its
+            arrays.
+    """
+    from nrti_analysis.analysis.segmentation import load_sections
+
+    data = load_sections(source)
+    if "empty_counts" not in data:
+        return None
+    return np.asarray(data["empty_counts"], dtype=float).sum(axis=0)
+
+
+def instrument_name_of(source) -> str | None:
+    """The name of the instrument a segmentation names, or None."""
+    from nrti_analysis.analysis.segmentation import load_sections
+
+    data = load_sections(source)
+    return str(data["instrument"]) if "instrument" in data else None
 
 
 def used_flight_path_of(source) -> float:
@@ -346,7 +372,12 @@ def element_templates(generator, symbols: Sequence[str], n_densities: int = 4) -
 
 
 def candidate_templates(
-    x_bins: np.ndarray, candidates: Sequence[str] | None = None
+    x_bins: np.ndarray,
+    candidates: Sequence[str] | None = None,
+    *,
+    instrument: str | Instrument | None = None,
+    flight_path: float | None = None,
+    flux: np.ndarray | None = None,
 ) -> tuple[dict, object]:
     """The templates of the candidates on a run's energy bins, from ENDF alone.
 
@@ -355,28 +386,43 @@ def candidate_templates(
         candidates: The elements to make templates for. By default every
             element that could be seen in the energies the bins cover
             (:func:`~nrti_analysis.analysis.candidates.candidates_for`).
+        instrument: The instrument whose resolution the templates have. By
+            default :data:`nrti_analysis.instrument.DEFAULT`.
+        flight_path: The flight path the run's energies were converted
+            with, in metres. By default the instrument's.
+        flux: The counts of the run's empty run in each bin. They give the
+            shape of the flux, which decides which elements could be seen
+            and at what thicknesses. By default the instrument's flux.
 
     Returns:
         The templates, and the generator they came from.
     """
     from nrti_analysis.analysis.synthesize import SyntheticGenerator
 
+    instrument = get_instrument(instrument)
     if candidates is None:
-        candidates = candidates_for(x_bins)
-    generator = SyntheticGenerator.from_grid(x_bins, candidates)
+        candidates = candidates_for(x_bins, flux=flux)
+    generator = SyntheticGenerator.from_grid(
+        x_bins,
+        candidates,
+        instrument=instrument,
+        flight_path=flight_path,
+        flux=instrument.flux if flux is None else flux,
+    )
     return element_templates(generator, list(candidates)), generator
 
 
 class GridTemplates:
-    """The candidate templates of each energy grid, built once per grid.
+    """The candidate templates of each run, built once per kind of run.
 
-    Runs binned the same way share their templates, so a command given
-    several segmentations builds them only once.
+    Runs binned the same way, from the same instrument and flight path and
+    with the same candidates, share their templates, so a command given
+    several segmentations builds them only as often as it needs to.
 
     Args:
         candidates: The elements, or None for every element that could be
-            seen in each grid's energies.
-        extra: Elements added to the candidates of every grid.
+            seen in each run.
+        extra: Elements added to the candidates of every run.
     """
 
     def __init__(
@@ -384,19 +430,52 @@ class GridTemplates:
     ):
         self.candidates = None if candidates is None else list(candidates)
         self.extra = list(extra)
-        self._built: dict[bytes, tuple[dict, object]] = {}
+        self._built: dict[tuple, tuple[dict, object]] = {}
 
-    def __call__(self, x_bins: np.ndarray) -> tuple[dict, object]:
-        """The templates and the generator of the grid ``x_bins`` (meV edges)."""
+    def __call__(
+        self,
+        x_bins: np.ndarray,
+        *,
+        instrument: str | Instrument | None = None,
+        flight_path: float | None = None,
+        flux: np.ndarray | None = None,
+    ) -> tuple[dict, object]:
+        """The templates and the generator of a run.
+
+        Args:
+            x_bins: The edges of the run's energy bins, in meV.
+            instrument: As in :func:`candidate_templates`.
+            flight_path: As in :func:`candidate_templates`.
+            flux: As in :func:`candidate_templates`. It chooses the
+                candidates; the thicknesses of the templates follow the
+                instrument's flux, so runs can share them.
+        """
         edges = np.ascontiguousarray(x_bins, dtype=float)
-        key = edges.tobytes()
+        instrument = get_instrument(instrument)
+        flight_path = flight_path or instrument.flight_path
+        candidates = (
+            candidates_for(edges, flux=flux)
+            if self.candidates is None
+            else self.candidates
+        )
+        candidates = list(dict.fromkeys(candidates + self.extra))
+        key = (edges.tobytes(), instrument, round(flight_path, 4), tuple(candidates))
         if key not in self._built:
-            candidates = (
-                candidates_for(edges) if self.candidates is None else self.candidates
+            self._built[key] = candidate_templates(
+                edges, candidates, instrument=instrument, flight_path=flight_path
             )
-            candidates = list(dict.fromkeys(candidates + self.extra))
-            self._built[key] = candidate_templates(edges, candidates)
         return self._built[key]
+
+    def of_segmentation(self, source) -> tuple[dict, object]:
+        """The templates and the generator of a saved segmentation's run."""
+        from nrti_analysis.analysis.segmentation import load_sections
+
+        return self(
+            load_sections(source)["x_bins"],
+            instrument=instrument_name_of(source),
+            flight_path=used_flight_path_of(source),
+            flux=run_flux(source),
+        )
 
 
 def segmentation_scale(
@@ -481,9 +560,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             spectra = np.asarray(data["spectra_samples"], dtype=float)
             errors = np.asarray(data["spectra_uncertainties"], dtype=float)
             open_beam = np.asarray(data["open_beam"], dtype=bool)
-            edges = np.asarray(data["x_bins"], dtype=float)
         try:
-            templates, generator = templates_of(edges)
+            templates, generator = templates_of.of_segmentation(path)
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: could not build the templates: {exc}", file=sys.stderr)
             return 2

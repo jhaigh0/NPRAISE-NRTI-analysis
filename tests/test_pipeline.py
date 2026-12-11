@@ -33,7 +33,7 @@ TEMPLATES = {
 }
 
 
-def _fake_templates(dictionary, candidates):
+def _fake_templates(dictionary, candidates, **settings):
     return dict(TEMPLATES), None
 
 

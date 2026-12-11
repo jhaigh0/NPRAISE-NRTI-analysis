@@ -438,8 +438,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         scale = 1.0
         try:
             used = args.used_flight_path or used_flight_path_of(path)
-            with np.load(path) as data:
-                templates, _generator = templates_of(data["x_bins"])
+            templates, _generator = templates_of.of_segmentation(path)
             if args.flight_path is not None:
                 length = args.flight_path[0 if len(args.flight_path) == 1 else index]
                 scale = (used / length) ** 2

@@ -1414,7 +1414,7 @@ def segment(
         shape: The rows and columns of the detector, when the counts are
             given one row per pixel. A square detector is assumed when it
             is not given.
-        config: The settings. The defaults suit the nGEM.
+        config: The settings.
         exposure: The exposure of the sample run relative to the empty
             run (the ratio of their good frames or proton charges).
 
@@ -1759,6 +1759,7 @@ SECTION_ARRAYS = (
     "region_pixels",
     "mixture_of_region",
     "x_bins",
+    "empty_counts",
     "instrument",
     "used_flight_path",
 )

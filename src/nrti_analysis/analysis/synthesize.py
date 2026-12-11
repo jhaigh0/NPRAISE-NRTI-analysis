@@ -76,6 +76,7 @@ from nrti_analysis.endf_data.templates import (
     TemplateSet,
     build_fine_templates,
 )
+from nrti_analysis.instrument import Instrument, get_instrument
 
 __all__ = [
     "DEFAULT_FLUX_PATH",
@@ -222,6 +223,36 @@ class SynthesisConfig:
     wave_amplitude: float = DEFAULT_WAVE_AMPLITUDE
     wave_cycles: tuple[float, float] = DEFAULT_WAVE_CYCLES
 
+    @classmethod
+    def for_instrument(
+        cls,
+        instrument: str | Instrument | None = None,
+        *,
+        flight_path: float | None = None,
+        **changes,
+    ) -> SynthesisConfig:
+        """A configuration with an instrument's resolution.
+
+        Args:
+            instrument: The instrument, by default
+                :data:`nrti_analysis.instrument.DEFAULT`.
+            flight_path: The flight path the run's energies were converted
+                with, in metres. By default the instrument's.
+            **changes: Any other settings.
+
+        Returns:
+            The configuration.
+        """
+        instrument = get_instrument(instrument)
+        settings = {
+            "detector_width": instrument.detector_width,
+            "flight_path": flight_path or instrument.flight_path,
+            "time_bin": instrument.time_bin,
+            "moderator_pulse": instrument.moderator_pulse,
+        }
+        settings.update(changes)
+        return cls(**settings)
+
     @property
     def augmented(self) -> bool:
         """Whether any of the effects of a real measurement is switched on."""
@@ -314,21 +345,24 @@ class SynthesisResult:
     background: np.ndarray = field(default_factory=lambda: np.zeros(0))
 
 
-def load_flux(path: str | Path, centres: np.ndarray) -> np.ndarray:
+def load_flux(path: str | Path | np.ndarray, centres: np.ndarray) -> np.ndarray:
     """The shape of the neutron flux on a measurement grid.
 
     Args:
         path: A ``.npz`` file with the bin edges in meV as ``x_bins``
             and the counts of an empty-beam run in each bin as
-            ``counts``.
+            ``counts``; or the counts of an empty-beam run on the
+            measurement grid itself, one per centre.
         centres: The centres of the measurement bins, in eV.
 
     Returns:
         The flux at each centre, scaled so that its median is one.
 
     Raises:
-        ValueError: If the file holds no usable flux.
+        ValueError: If it holds no usable flux.
     """
+    if not isinstance(path, (str, Path)):
+        return _flux_shape(np.asarray(path, dtype=float), np.asarray(centres))
     with np.load(path) as data:
         edges = np.asarray(data["x_bins"], dtype=float)
         counts = np.asarray(data["counts"], dtype=float)
@@ -344,6 +378,21 @@ def load_flux(path: str | Path, centres: np.ndarray) -> np.ndarray:
     flux = np.exp(np.interp(np.log(target), np.log(source), np.log(counts)))
     if target_width > 0.0:
         flux *= target_width / source_width
+    return flux / np.median(flux)
+
+
+def _flux_shape(counts: np.ndarray, centres: np.ndarray) -> np.ndarray:
+    """The shape of a flux given as counts on the measurement grid itself."""
+    if counts.shape != centres.shape:
+        raise ValueError(
+            f"The flux has {counts.size} values, not one per bin ({centres.size})."
+        )
+    positive = counts > 0.0
+    if positive.sum() < 2:
+        raise ValueError("The flux has too few positive bins.")
+    # empty bins are given the flux of their neighbours
+    log_e = np.log(centres)
+    flux = np.exp(np.interp(log_e, log_e[positive], np.log(counts[positive])))
     return flux / np.median(flux)
 
 
@@ -489,7 +538,9 @@ class SyntheticGenerator:
         symbols: Sequence[str],
         *,
         config: SynthesisConfig | None = None,
-        flux: str | Path | None = DEFAULT_FLUX_PATH,
+        flux: str | Path | np.ndarray | None = DEFAULT_FLUX_PATH,
+        instrument: str | Instrument | None = None,
+        flight_path: float | None = None,
     ) -> SyntheticGenerator:
         """Build a generator on a measurement's own energy bins, from ENDF alone.
 
@@ -502,9 +553,14 @@ class SyntheticGenerator:
         Args:
             edges: The edges of the measurement bins, in meV.
             symbols: The elements to make templates for.
-            config: How the spectra are made.
-            flux: The empty-beam run that gives the shape of the flux, as in
-                :meth:`from_dictionary`.
+            config: How the spectra are made. By default the resolution of
+                ``instrument`` (:meth:`SynthesisConfig.for_instrument`).
+            flux: The empty-beam run that gives the shape of the flux: a file
+                as in :meth:`from_dictionary`, or its counts in each bin
+                (see :func:`load_flux`).
+            instrument: The instrument, when ``config`` is not given.
+            flight_path: The flight path the measurement's energies were
+                converted with, when ``config`` is not given.
 
         Returns:
             The generator. Every element has a brightness of 1, which only
@@ -514,8 +570,10 @@ class SyntheticGenerator:
         if edges.ndim != 1 or edges.size < 3 or np.any(np.diff(edges) <= 0.0):
             raise ValueError("The bin edges must be increasing, with at least 2 bins.")
         if config is None:
-            config = SynthesisConfig(
-                rebin_width=float(np.median(np.diff(np.log(edges))))
+            config = SynthesisConfig.for_instrument(
+                instrument,
+                flight_path=flight_path,
+                rebin_width=float(np.median(np.diff(np.log(edges)))),
             )
         config.validate()
         centres = np.sqrt(edges[:-1] * edges[1:]) / 1000.0
