@@ -62,12 +62,11 @@ from pathlib import Path
 import numpy as np
 
 from nrti_analysis.analysis.energy_calibration import (
-    DEFAULT_FLIGHT_PATH_RANGE,
     GridTemplates,
     estimate_scale,
     flight_path,
     rescale,
-    scales_for,
+    trial_scales,
     used_flight_path_of,
 )
 
@@ -449,7 +448,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         np.asarray(data["spectra_uncertainties"], dtype=float),
                         segmentation_centres(data["x_bins"]),
                         templates,
-                        scales=scales_for(DEFAULT_FLIGHT_PATH_RANGE, used),
+                        scales=trial_scales(used),
                         used_flight_path=used,
                         skip=np.asarray(data["open_beam"], dtype=bool),
                     )

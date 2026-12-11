@@ -43,19 +43,13 @@ from nrti_analysis.instrument import Instrument, get_instrument
 # the default instrument.
 DEFAULT_USED_FLIGHT_PATH = get_instrument().flight_path
 
-# The trial scales: up to 6 % either way, in steps of 0.05 %.
+# The trial scales: up to 6 % either way, in steps of 0.05 %. A scale of
+# 6 % is a flight path wrong by 3 %, about 70 cm on a 23 m beamline.
 DEFAULT_SCALES = np.linspace(0.94, 1.06, 241)
-
-# The flight paths that are plausible for the portable detector. The nGEM
-# position log has 23.01 to 23.45 m for cycles 23_02 to 26_01; this
-# leaves room either side. A run whose dips are of an element that is not
-# a candidate can otherwise line them up with another element's at an
-# absurd scale (the Hg run against elements without Hg gave 24.05 m).
-DEFAULT_FLIGHT_PATH_RANGE = (22.8, 23.7)
 
 
 def scales_for(
-    flight_paths: tuple[float, float] = DEFAULT_FLIGHT_PATH_RANGE,
+    flight_paths: tuple[float, float],
     used: float = DEFAULT_USED_FLIGHT_PATH,
     step: float = 5.0e-4,
 ) -> np.ndarray:
@@ -63,6 +57,22 @@ def scales_for(
     low, high = sorted(flight_paths)
     first, last = (used / high) ** 2, (used / low) ** 2
     return np.arange(first, last + step / 2, step)
+
+
+def trial_scales(
+    used: float = DEFAULT_USED_FLIGHT_PATH,
+    flight_path_range: tuple[float, float] | None = None,
+) -> np.ndarray:
+    """The scales the calibration tries.
+
+    Args:
+        used: The flight path the run was converted with, in metres.
+        flight_path_range: The plausible true flight paths, in metres, or
+            None for :data:`DEFAULT_SCALES`.
+    """
+    if flight_path_range is None:
+        return DEFAULT_SCALES
+    return scales_for(tuple(flight_path_range), used)
 
 
 @dataclass
@@ -482,7 +492,7 @@ def segmentation_scale(
     source,
     templates: Mapping[str, np.ndarray],
     *,
-    flight_path_range: tuple[float, float] = DEFAULT_FLIGHT_PATH_RANGE,
+    flight_path_range: tuple[float, float] | None = None,
     used_flight_path: float = DEFAULT_USED_FLIGHT_PATH,
 ) -> ScaleEstimate:
     """The energy scale of a segmentation's run, from its sections' dips.
@@ -492,7 +502,8 @@ def segmentation_scale(
             arrays of ``segmentation_arrays``.
         templates: The candidate transmissions on the true axis
             (:func:`candidate_templates`).
-        flight_path_range: The plausible true flight paths, in metres.
+        flight_path_range: The plausible true flight paths, in metres. By
+            default the scales of :data:`DEFAULT_SCALES` are tried.
         used_flight_path: The flight path the run was converted with.
 
     Returns:
@@ -514,7 +525,7 @@ def segmentation_scale(
         np.asarray(data["spectra_uncertainties"], dtype=float),
         np.sqrt(edges[1:] * edges[:-1]),
         templates,
-        scales=scales_for(tuple(flight_path_range), used_flight_path),
+        scales=trial_scales(used_flight_path, flight_path_range),
         used_flight_path=used_flight_path,
         skip=np.asarray(data["open_beam"], dtype=bool),
     )
@@ -538,9 +549,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--flight-path-range",
         type=float,
         nargs=2,
-        default=DEFAULT_FLIGHT_PATH_RANGE,
+        default=None,
         metavar=("LOW", "HIGH"),
-        help="The plausible true flight paths, in metres.",
+        help="The plausible true flight paths, in metres. Without it, any flight "
+        "path that moves the energies by up to 6 %% is tried.",
     )
     parser.add_argument(
         "--used-flight-path",
@@ -555,7 +567,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     for path in args.segmentation:
         used = args.used_flight_path or used_flight_path_of(path)
-        scales = scales_for(tuple(args.flight_path_range), used)
+        scales = trial_scales(used, args.flight_path_range)
         with np.load(path) as data:
             spectra = np.asarray(data["spectra_samples"], dtype=float)
             errors = np.asarray(data["spectra_uncertainties"], dtype=float)

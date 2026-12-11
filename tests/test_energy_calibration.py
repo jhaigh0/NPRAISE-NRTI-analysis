@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from nrti_analysis.analysis.energy_calibration import (
+    DEFAULT_SCALES,
     DEFAULT_USED_FLIGHT_PATH,
     element_templates,
     estimate_scale,
@@ -14,6 +15,7 @@ from nrti_analysis.analysis.energy_calibration import (
     rescale,
     scale_profile,
     scales_for,
+    trial_scales,
 )
 
 CENTRES = np.geomspace(1.0, 500.0, 1200)
@@ -121,6 +123,17 @@ class ScaleRangeTests(unittest.TestCase):
         self.assertAlmostEqual(scales[0], (23.43 / 23.5) ** 2, places=6)
         self.assertGreaterEqual(scales[-1], (23.43 / 23.0) ** 2 - 2.5e-4)
         self.assertTrue(np.all(np.diff(scales) > 0))
+
+    def test_by_default_the_scales_do_not_depend_on_the_flight_path(self):
+        np.testing.assert_array_equal(trial_scales(23.43), DEFAULT_SCALES)
+        np.testing.assert_array_equal(trial_scales(10.0), DEFAULT_SCALES)
+        self.assertAlmostEqual(DEFAULT_SCALES[0], 0.94)
+        self.assertAlmostEqual(DEFAULT_SCALES[-1], 1.06)
+
+    def test_a_range_of_flight_paths_can_be_given(self):
+        np.testing.assert_allclose(
+            trial_scales(23.43, (23.0, 23.5)), scales_for((23.0, 23.5), used=23.43)
+        )
 
     def test_a_narrow_range_keeps_out_a_false_match(self):
         # B's dips lined up with A's need a scale of 5.19 / 4.9 = 1.059,

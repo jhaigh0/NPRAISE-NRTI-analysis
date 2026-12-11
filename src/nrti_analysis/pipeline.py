@@ -77,7 +77,6 @@ from nrti_analysis.analysis.element_search import (
     search_sections,
 )
 from nrti_analysis.analysis.energy_calibration import (
-    DEFAULT_FLIGHT_PATH_RANGE,
     ScaleEstimate,
     candidate_templates,
     segmentation_scale,
@@ -163,7 +162,8 @@ class NRTIAnalysis:
             energy with. By default the one the run's file holds, or the
             instrument's.
         flight_path_range: The plausible true flight paths (m) searched
-            by ``calibrate``.
+            by ``calibrate``. By default any that moves the energies by up
+            to 6 %.
         candidates: The elements whose templates are used. By default
             every element that could be seen in the run's energy range,
             looked up in a table shipped with the package (and, for
@@ -246,7 +246,7 @@ class NRTIAnalysis:
     calibrate: bool = False
     flight_path: float | None = None
     used_flight_path: float | None = None
-    flight_path_range: tuple[float, float] = DEFAULT_FLIGHT_PATH_RANGE
+    flight_path_range: tuple[float, float] | None = None
     candidates: Sequence[str] | None = None
 
     # CNN
