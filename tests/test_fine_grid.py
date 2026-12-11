@@ -120,6 +120,29 @@ class GridTemplatesTests(unittest.TestCase):
             generator.config.rebin_width, np.log(edges[1] / edges[0]), places=9
         )
 
+    def test_isotopes_share_the_grid_of_the_elements(self):
+        centres = _centres(1.0, 500.0, 300)
+        built = build_fine_templates(["Ag", "Ag-107", "Ag-109"], centres)
+        self.assertEqual(list(built.templates), ["Ag"])
+        self.assertEqual(sorted(built.isotope_templates), ["Ag-107", "Ag-109"])
+        for template in built.isotope_templates.values():
+            np.testing.assert_array_equal(template.energies, built.energies)
+        # the natural element is its isotopes, weighted by their abundance
+        natural = (
+            0.51839 * built.isotope_templates["Ag-107"].cross_section
+            + 0.48161 * built.isotope_templates["Ag-109"].cross_section
+        )
+        np.testing.assert_allclose(
+            built.templates["Ag"].cross_section, natural, rtol=1e-3
+        )
+
+    def test_isotopes_can_be_candidates(self):
+        from nrti_analysis.analysis.energy_calibration import candidate_templates
+
+        edges = np.geomspace(1000.0, 500000.0, 301)
+        templates, _ = candidate_templates(edges, ["Ag-107", "Ag-109"])
+        self.assertEqual({key.split("@")[0] for key in templates}, {"Ag-107", "Ag-109"})
+
     def test_the_templates_have_the_runs_flight_path_and_instrument(self):
         from nrti_analysis.analysis.energy_calibration import GridTemplates
         from nrti_analysis.instrument import NGEM

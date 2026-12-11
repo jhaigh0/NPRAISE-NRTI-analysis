@@ -49,6 +49,7 @@ __all__ = [
     "build_templates",
     "element_isotopes",
     "fine_grid",
+    "is_isotope_name",
     "isotope_name",
     "isotopic_abundances",
     "natural_cross_section",
@@ -455,7 +456,9 @@ def build_fine_templates(
     Parameters
     ----------
     symbols : list of str
-        The elements to build templates for.
+        The elements to build templates for, and any isotopes, named
+        e.g. ``'Ag-107'``. The isotopes go in the set's
+        ``isotope_templates``, on the same grid.
     energies : numpy.ndarray
         The energies in eV of the measurement grid. The templates are
         returned on a finer grid that spans the same range.
@@ -479,6 +482,22 @@ def build_fine_templates(
     energies = np.asarray(energies, dtype=float)
     if energies.size < 2:
         raise ValueError("At least two energies are needed.")
+    isotopes = [s for s in symbols if is_isotope_name(s)]
+    elements = [s for s in symbols if not is_isotope_name(s)]
+    options = {"database": database, "cache_dir": cache_dir, "use_cache": use_cache}
+
+    def build(grid):
+        built = (
+            build_templates(elements, grid, **options)
+            if elements
+            else TemplateSet(templates={}, energies=grid)
+        )
+        if isotopes:
+            built.isotope_templates = build_isotope_templates(
+                isotopes, grid, **options
+            ).isotope_templates
+        return built
+
     if refinement is not None:
         if refinement < 1:
             raise ValueError("The refinement factor must be at least one.")
@@ -487,29 +506,22 @@ def build_fine_templates(
             np.log10(energies[-1]),
             energies.size * refinement,
         )
-        templates = build_templates(
-            symbols,
-            fine,
-            database=database,
-            cache_dir=cache_dir,
-            use_cache=use_cache,
-        )
+        templates = build(fine)
         templates.measurement_energies = energies
         return templates
 
     low = float(energies.min()) / (1.0 + FINE_MARGIN)
     high = float(energies.max()) * (1.0 + FINE_MARGIN)
     full = fine_grid(min(low, FINE_RANGE[0]), max(high, FINE_RANGE[1]))
-    built = build_templates(
-        symbols, full, database=database, cache_dir=cache_dir, use_cache=use_cache
-    )
+    built = build(full)
     keep = slice(
         max(int(np.searchsorted(full, low)) - 1, 0),
         int(np.searchsorted(full, high, side="right")) + 1,
     )
     fine = full[keep]
-    templates = {
-        symbol: replace(
+
+    def cut(template):
+        return replace(
             template,
             energies=fine,
             cross_section=template.cross_section[keep],
@@ -518,10 +530,12 @@ def build_fine_templates(
                 & (template.resonance_energies <= fine[-1])
             ],
         )
-        for symbol, template in built.templates.items()
-    }
+
     return TemplateSet(
-        templates=templates, energies=fine, measurement_energies=energies
+        templates={name: cut(t) for name, t in built.templates.items()},
+        energies=fine,
+        measurement_energies=energies,
+        isotope_templates={name: cut(t) for name, t in built.isotope_templates.items()},
     )
 
 
@@ -539,6 +553,11 @@ def isotope_name(symbol: str, mass: int) -> str:
         The name of the isotope.
     """
     return f"{symbol}-{int(mass)}"
+
+
+def is_isotope_name(name: str) -> bool:
+    """Whether a name is an isotope's, e.g. ``'Ag-107'``, not an element's."""
+    return "-" in str(name)
 
 
 def parse_isotope_name(name: str) -> tuple[str, int]:
