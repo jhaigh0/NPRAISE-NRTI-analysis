@@ -574,6 +574,9 @@ class NRTIAnalysis:
             ),
             min_transmission=self.fit_min_transmission,
             sigma=self.fit_sigma,
+            max_elements=self.fit_max_elements,
+            mismatch_chi2=self.fit_mismatch_chi2,
+            tentative_fraction=self.fit_tentative_fraction,
         )
 
     def _isotope_templates(

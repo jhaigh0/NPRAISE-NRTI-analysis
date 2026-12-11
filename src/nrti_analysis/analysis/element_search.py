@@ -123,12 +123,14 @@ class SearchResult:
         reduced_chi2_start: The reduced chi-squared of the baseline alone.
         reduced_chi2_end: The reduced chi-squared of the final fit.
         n_bins: How many bins were fitted.
+        chi2_end: The chi-squared of the final fit.
     """
 
     steps: list[SearchStep] = field(default_factory=list)
     reduced_chi2_start: float = float("nan")
     reduced_chi2_end: float = float("nan")
     n_bins: int = 0
+    chi2_end: float = float("nan")
 
     @property
     def elements(self) -> list[str]:
@@ -164,6 +166,7 @@ class SearchResult:
             "reduced_chi2_start": round(self.reduced_chi2_start, 3),
             "reduced_chi2_end": round(self.reduced_chi2_end, 3),
             "n_bins": self.n_bins,
+            "chi2_end": round(self.chi2_end, 2),
         }
 
 
@@ -351,6 +354,7 @@ def search_elements(
         for step, k in zip(result.steps, coefficients[base.shape[1] :]):
             step.amount = float(k)
     result.reduced_chi2_end = chi2 / (n_bins - base.shape[1] - len(chosen))
+    result.chi2_end = chi2
     return result
 
 

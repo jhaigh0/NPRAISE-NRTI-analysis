@@ -2,27 +2,16 @@ r"""Check whether the elements a fit found have their natural isotopes.
 
 The isotopes of an element have their resonances at different energies, so a
 spectrum can say not only which elements a sample holds but in what isotopic
-proportions. For each element the fit found, the section is fitted twice,
-with the other elements found held in the model:
+proportions. The fit uses each element's natural composition. To check it,
+the search is run again with the isotopes of the elements it found added to
+the candidates, each isotope at the thicknesses of its element, so that an
+isotope can be chosen on its own, next to or instead of its element.
 
-- **A**, the natural composition: :math:`k \ln T(N)`, the transmission of
-  the isotopes together in their natural proportions;
-- **B**, the isotopes apart: :math:`\sum_i k_i \ln T_i(N_i)`, with every
-  :math:`k_i \ge 0`.
-
-Both start at the element's amount from the fit, with each isotope at its
-natural share :math:`N_i = a_i N`, so :math:`k_i = 1` for every isotope is
-the natural composition. Deep dips saturate, so in both models the templates
-are remade once at the fitted amounts, and the two then differ only in the
-isotopes' proportions. The atoms per barn of isotope :math:`i` are
-:math:`k_i N_i`, and their shares are the isotopic composition.
-
-Only the isotopes this spectrum can measure are fitted apart: those whose
-dips, if they made up the whole element, would stand :math:`\sigma` above
-the noise. The others are kept together in their natural proportions, so B
-still holds A, and get no share.
-
-The composition is **not natural** only when B both
+When the composition is not natural, the first fit is often padded out with
+other elements whose dips patch the mismatch, and the second search drops
+them. So the second search is compared with the better of the first fit and
+itself with the element's isotopes swapped back for the element. The
+composition is **not natural** only when the isotopes both
 
 - lowers :math:`\chi^2` by more than :math:`\sigma^2` times the reduced
   :math:`\chi^2` (at least 1), the rule the fit uses to add an element; and
@@ -31,8 +20,12 @@ The composition is **not natural** only when B both
 
 The second test keeps a template that does not match the measured dips
 exactly from being taken for an enrichment. When only the first holds, the
-result is **unclear**; otherwise the composition is consistent with
-**natural**.
+result is **unclear**; when the second search chooses none of the element's
+isotopes, or neither holds, the composition is consistent with **natural**.
+
+The atoms of each isotope add up over the templates of the element and of
+its isotopes that the second search chose, the element's split in its
+natural proportions. Their shares are as rough as the fit's amounts.
 """
 
 from __future__ import annotations
@@ -41,14 +34,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.optimize import lsq_linear
 
 from nrti_analysis.analysis.element_search import (
     DEFAULT_ENERGY_RANGE,
     DEFAULT_MIN_TRANSMISSION,
     DEFAULT_SIGMA,
     SearchResult,
-    WeightedProblem,
+    search_elements,
     segmentation_centres,
     weighted_problem,
 )
@@ -70,7 +62,7 @@ __all__ = [
 ]
 
 # The share of the natural composition's chi-squared that fitting the
-# isotopes apart must remove for the composition to count as not natural.
+# isotopes must remove for the composition to count as not natural.
 MIN_IMPROVEMENT = 0.5
 
 NATURAL = "natural"
@@ -84,32 +76,36 @@ class IsotopeCheck:
 
     Attributes:
         element: The element's symbol.
-        isotopes: The isotopes this spectrum can measure.
-        fractions: The share of the atoms of each, among those measured.
-        errors: The one-sigma uncertainty of each share, NaN when the fit
-            cannot say.
-        natural: The natural share of each, among those measured.
-        not_measured: The element's other isotopes, whose dips are too weak
-            in this range to measure.
-        chi2_natural: The chi-squared with the natural composition.
-        chi2_isotopes: The chi-squared with the measured isotopes apart.
+        isotopes: Its isotopes with resonances in the run's range.
+        fractions: The share of the atoms of each, among those isotopes.
+        natural: The natural share of each, among those isotopes.
+        not_measured: The element's other isotopes, which have no
+            resonances in range.
+        chi2_natural: The chi-squared with the element natural: the second
+            search's fit with the element's isotopes swapped back for it,
+            or the first fit if that is lower.
+        chi2_isotopes: The chi-squared of the search with the isotopes.
         threshold: How much the isotopes had to lower the chi-squared to be
             significant.
+        not_needed: The elements of the fit that the search with the
+            isotopes left out.
+        refit: The search with the isotopes.
     """
 
     element: str
     isotopes: list[str]
     fractions: list[float]
-    errors: list[float]
     natural: list[float]
     not_measured: list[str] = field(default_factory=list)
     chi2_natural: float = 0.0
     chi2_isotopes: float = 0.0
     threshold: float = 0.0
+    not_needed: list[str] = field(default_factory=list)
+    refit: SearchResult | None = None
 
     @property
     def delta_chi2(self) -> float:
-        """How much fitting the isotopes apart lowered the chi-squared."""
+        """How much fitting the isotopes lowered the chi-squared."""
         return max(self.chi2_natural - self.chi2_isotopes, 0.0)
 
     @property
@@ -133,25 +129,21 @@ class IsotopeCheck:
             return f"{head} natural"
         if self.verdict == UNCLEAR:
             return (
-                f"{head} unclear: fitting them apart lowers χ² from "
+                f"{head} unclear: fitting them lowers χ² from "
                 f"{self.chi2_natural:.0f} to {self.chi2_isotopes:.0f}, too little "
                 "to tell an enrichment from a poor fit"
             )
+        shares = ", ".join(
+            f"{name} {_percent(f)}" for name, f in zip(self.isotopes, self.fractions)
+        )
         line = (
-            f"{head} {self._shares()} (natural "
+            f"{head} {shares} (natural "
             f"{', '.join(_percent(f) for f in self.natural)}): not natural "
             f"(χ² {self.chi2_natural:.0f} -> {self.chi2_isotopes:.0f})"
         )
-        if self.not_measured:
-            line += f"; too weak to measure: {', '.join(self.not_measured)}"
+        if self.not_needed:
+            line += f"; with them, {', '.join(self.not_needed)} not needed"
         return line
-
-    def _shares(self) -> str:
-        return ", ".join(
-            f"{name} {_percent(f)}"
-            + (f" ± {_percent(e)}" if np.isfinite(e) and e < 0.5 else " ± —")
-            for name, f, e in zip(self.isotopes, self.fractions, self.errors)
-        )
 
     def to_dict(self) -> dict:
         """The check as plain values, for JSON."""
@@ -159,12 +151,13 @@ class IsotopeCheck:
             "verdict": self.verdict,
             "isotopes": self.isotopes,
             "fractions": [round(f, 4) for f in self.fractions],
-            "errors": [round(e, 4) if np.isfinite(e) else None for e in self.errors],
             "natural": [round(f, 4) for f in self.natural],
             "not_measured": self.not_measured,
             "chi2_natural": round(self.chi2_natural, 2),
             "chi2_isotopes": round(self.chi2_isotopes, 2),
             "threshold": round(self.threshold, 2),
+            "not_needed": self.not_needed,
+            "refit": None if self.refit is None else self.refit.to_dict(),
         }
 
 
@@ -196,9 +189,8 @@ def check_isotopes(
     isotope_transmission: Callable[[Sequence[str], Sequence[float]], np.ndarray],
     seen: Callable[[str], bool],
     *,
-    energy_range: tuple[float, float] | None = DEFAULT_ENERGY_RANGE,
-    min_transmission: float = DEFAULT_MIN_TRANSMISSION,
     sigma: float = DEFAULT_SIGMA,
+    **options,
 ) -> dict[str, IsotopeCheck]:
     """Check the isotopes of each element a fit of one spectrum found.
 
@@ -213,174 +205,117 @@ def check_isotopes(
             isotopes (by name) together, each at a density in atoms per
             barn.
         seen: Whether an isotope has resonances in the run's range at all.
-        energy_range: As in the fit.
-        min_transmission: As in the fit.
-        sigma: The significance an isotope's dips must have to be measured,
-            and the isotopes together to count as not natural.
+        sigma: As in the fit.
+        **options: The fit's other options, passed to
+            :func:`~nrti_analysis.analysis.element_search.search_elements`.
 
     Returns:
         A check for each element found (not the tentative ones) with at
-        least two isotopes this spectrum can measure, by symbol.
+        least two isotopes with resonances in range, by symbol.
     """
+    checked = {}
+    added = {}
+    for step in result.steps:
+        if step.tentative or step.amount <= 0:
+            continue
+        natural = natural_isotopes(step.element)
+        measured = [name for name in natural if seen(name)]
+        if len(measured) < 2:
+            continue
+        checked[step.element] = (natural, measured)
+        for key in templates:
+            symbol, _, density = key.partition("@")
+            if symbol == step.element:
+                for name in measured:
+                    added[f"{name}@{density}"] = isotope_transmission(
+                        [name], [float(density)]
+                    )
+    if not checked:
+        return {}
+
+    candidates = {**templates, **added}
+    refit = search_elements(
+        transmission, uncertainty, centres, candidates, sigma=sigma, **options
+    )
     problem = weighted_problem(
         np.asarray(transmission, dtype=float),
         np.asarray(uncertainty, dtype=float),
         np.asarray(centres, dtype=float),
-        energy_range,
-        min_transmission,
+        options.get("energy_range", DEFAULT_ENERGY_RANGE),
+        options.get("min_transmission", DEFAULT_MIN_TRANSMISSION),
     )
-    steps = list(result.steps)
-    columns = {s.template: problem.column(templates[s.template]) for s in steps}
+    threshold = sigma**2 * max(1.0, refit.reduced_chi2_end)
+    kept = {_element_of(s.element) for s in refit.steps}
+    not_needed = [
+        e for e in dict.fromkeys(s.element for s in result.steps) if e not in kept
+    ]
+
     checks = {}
-    for step in steps:
-        if step.tentative or step.amount <= 0:
-            continue
-        natural = natural_isotopes(step.element)
-        if sum(seen(name) for name in natural) < 2:
-            continue
-        others = [columns[s.template] for s in steps if s is not step]
-        check = _check_element(
-            problem,
-            step.element,
-            others,
-            float(step.template.split("@")[-1]) * step.amount,
-            natural,
-            seen,
-            isotope_transmission,
-            sigma,
+    for element, (natural, measured) in checked.items():
+        atoms = _atoms(refit, element, natural)
+        picked = any(s.element in natural for s in refit.steps)
+        # what the element's own isotopes add: the second fit with them
+        # swapped back for the element, or the first fit if that is better
+        chi2_natural = result.chi2_end
+        if picked:
+            swapped = [
+                templates[f"{element}@{s.template.split('@')[-1]}"]
+                if s.element in natural
+                else candidates[s.template]
+                for s in refit.steps
+            ]
+            chi2_natural = min(chi2_natural, _chi2(problem, swapped))
+        total = sum(atoms[name] for name in measured)
+        natural_total = sum(natural[name] for name in measured)
+        checks[element] = IsotopeCheck(
+            element=element,
+            isotopes=measured,
+            fractions=[
+                atoms[name] / total if total > 0 else natural[name] / natural_total
+                for name in measured
+            ],
+            natural=[natural[name] / natural_total for name in measured],
+            not_measured=[name for name in natural if name not in measured],
+            chi2_natural=float(chi2_natural),
+            chi2_isotopes=float(refit.chi2_end if picked else chi2_natural),
+            threshold=float(threshold),
+            not_needed=not_needed if picked else [],
+            refit=refit,
         )
-        if check is not None:
-            checks[step.element] = check
     return checks
 
 
-def _check_element(
-    problem: WeightedProblem,
-    element: str,
-    others: Sequence[np.ndarray],
-    amount: float,
-    natural: Mapping[str, float],
-    seen: Callable[[str], bool],
-    isotope_transmission: Callable[[Sequence[str], Sequence[float]], np.ndarray],
-    sigma: float,
-) -> IsotopeCheck | None:
-    """Fit one element's isotopes together and apart, and compare."""
-    names = list(natural)
-    shares = np.array([natural[name] for name in names])
-
-    # A: the natural composition, remade once at its fitted amount
-    for refit in range(2):
-        natural_column = problem.column(isotope_transmission(names, shares * amount))
-        chi2_natural, k = _bounded_fit(problem, [natural_column, *others])
-        if refit == 0 and k[0] > 0:
-            amount *= k[0]
-
-    # the isotopes this spectrum can measure: those whose dips, were they
-    # the whole element, would stand sigma above the noise
-    measured = [
-        name
-        for name in names
-        if seen(name)
-        and _significance(problem, isotope_transmission([name], [amount])) >= sigma
-    ]
-    if len(measured) < 2:
-        return None
-    rest = [name for name in names if name not in measured and natural[name] > 0]
-
-    # B: the measured isotopes apart, each remade once at its fitted amount;
-    # the rest together in their natural proportions, so that B holds A
-    densities = np.array([natural[name] * amount for name in measured])
-    rest_amount = amount
-    for refit in range(2):
-        columns = [
-            problem.column(isotope_transmission([name], [density]))
-            for name, density in zip(measured, densities)
-        ]
-        if rest:
-            columns.append(
-                problem.column(
-                    isotope_transmission(
-                        rest, [natural[name] * rest_amount for name in rest]
-                    )
-                )
-            )
-        chi2, k = _bounded_fit(problem, [*columns, *others])
-        scales = k[: len(measured)]
-        if refit == 0:
-            densities = np.where(scales > 0, scales * densities, densities)
-            if rest and k[len(measured)] > 0:
-                rest_amount *= k[len(measured)]
-    atoms = scales * densities
-    total = atoms.sum()
-    if total <= 0:
-        return None
-
-    n_parameters = problem.base.shape[1] + len(columns) + len(others)
-    reduced = chi2 / max(problem.target.size - n_parameters, 1)
-    errors = _share_errors(problem, [*columns, *others], densities, atoms, reduced)
-    natural_total = sum(natural[name] for name in measured)
-    return IsotopeCheck(
-        element=element,
-        isotopes=measured,
-        fractions=[float(a / total) for a in atoms],
-        errors=[float(e) for e in errors],
-        natural=[natural[name] / natural_total for name in measured],
-        not_measured=[name for name in names if name not in measured],
-        chi2_natural=float(chi2_natural),
-        chi2_isotopes=float(chi2),
-        threshold=float(sigma**2 * max(1.0, reduced)),
+def _chi2(problem, transmissions: Sequence[np.ndarray]) -> float:
+    """The chi-squared of the baseline and some templates, fitted as the search does."""
+    design = np.column_stack(
+        [problem.base, *(problem.column(t) for t in transmissions)]
     )
+    fitted, *_ = np.linalg.lstsq(design, problem.target, rcond=None)
+    residual = problem.target - design @ fitted
+    return float(residual @ residual)
 
 
-def _significance(problem: WeightedProblem, transmission: np.ndarray) -> float:
-    """How many sigma a template's shape stands above the noise, beyond the baseline."""
-    column = problem.column(transmission)
-    fitted, *_ = np.linalg.lstsq(problem.base, column, rcond=None)
-    return float(np.linalg.norm(column - problem.base @ fitted))
+def _element_of(symbol: str) -> str:
+    """The element of a template's symbol, an element or an isotope."""
+    return symbol.split("-")[0]
 
 
-def _bounded_fit(
-    problem: WeightedProblem, columns: Sequence[np.ndarray]
-) -> tuple[float, np.ndarray]:
-    """Fit the baseline freely and the templates with non-negative amounts.
+def _atoms(
+    refit: SearchResult, element: str, natural: Mapping[str, float]
+) -> dict[str, float]:
+    """The atoms per barn of each isotope of an element in a fit.
 
-    Returns:
-        The chi-squared, and the amounts of the templates.
+    A template of the element counts for each isotope in its natural share.
     """
-    n_base = problem.base.shape[1]
-    design = np.column_stack([problem.base, *columns])
-    lower = np.r_[np.full(n_base, -np.inf), np.zeros(len(columns))]
-    fitted = lsq_linear(design, problem.target, bounds=(lower, np.inf))
-    residual = problem.target - design @ fitted.x
-    return float(residual @ residual), fitted.x[n_base:]
-
-
-def _share_errors(
-    problem: WeightedProblem,
-    columns: Sequence[np.ndarray],
-    densities: np.ndarray,
-    atoms: np.ndarray,
-    reduced: float,
-) -> np.ndarray:
-    """The uncertainties of the isotopes' shares, from the fit's covariance.
-
-    The atoms of isotope ``i`` are its fitted ``k_i`` times the density its
-    template was made at, so their covariance is that of the ``k_i`` scaled
-    by the densities. They are NaN when the fit cannot pin the shares down.
-    """
-    n_base = problem.base.shape[1]
-    n_isotopes = densities.size
-    design = np.column_stack([problem.base, *columns])
-    normal = design.T @ design
-    if np.linalg.cond(normal) > 1e12:
-        return np.full(n_isotopes, np.nan)
-    covariance = np.linalg.inv(normal) * max(1.0, reduced)
-    block = covariance[n_base : n_base + n_isotopes, n_base : n_base + n_isotopes]
-    atoms_covariance = block * np.outer(densities, densities)
-    total = atoms.sum()
-    gradient = (np.eye(n_isotopes) * total - atoms[:, None]) / total**2
-    variance = np.einsum("ij,jk,ik->i", gradient, atoms_covariance, gradient)
-    return np.sqrt(np.clip(variance, 0.0, None))
+    atoms = dict.fromkeys(natural, 0.0)
+    for step in refit.steps:
+        amount = max(step.amount, 0.0) * float(step.template.split("@")[-1])
+        if step.element == element:
+            for name, share in natural.items():
+                atoms[name] += share * amount
+        elif step.element in atoms:
+            atoms[step.element] += amount
+    return atoms
 
 
 def check_sections(

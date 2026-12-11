@@ -42,7 +42,14 @@ def transmission(names, densities):
 
 
 def seen(name):
-    return np.ptp(CROSS_SECTIONS[name]) > 0
+    return name in CROSS_SECTIONS and np.ptp(CROSS_SECTIONS[name]) > 0
+
+
+def natural_of(abundances):
+    """natural_isotopes for "Ag" with these abundances; other elements have one."""
+    return lambda element: (
+        dict(abundances) if element == "Ag" else {f"{element}-1": 1.0}
+    )
 
 
 def element_templates():
@@ -65,7 +72,7 @@ class CheckTests(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch(
             "nrti_analysis.analysis.isotopes.natural_isotopes",
-            lambda element: dict(NATURAL),
+            natural_of(NATURAL),
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -96,10 +103,22 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(check.verdict, "not natural")
         self.assertLessEqual(check.chi2_isotopes, 0.5 * check.chi2_natural)
 
-    def test_the_two_shares_are_equally_uncertain(self):
-        check = self._check({"Ag-107": 0.7, "Ag-109": 0.3})
-        self.assertAlmostEqual(check.errors[0], check.errors[1])
-        self.assertGreater(check.errors[0], 0.0)
+    def test_the_elements_that_padded_out_natural_silver_are_dropped(self):
+        # "Zz" has a dip next to Ag-109's strongest, so the fit with
+        # natural Ag takes it in to make up for the extra Ag-109
+        templates = dict(self.templates)
+        for n in (1e-4, 1e-3, 1e-2):
+            templates[f"Zz@{n:.0e}"] = np.exp(-n * _dips(5.3))
+        t, error = measured({"Ag-107": 0.2, "Ag-109": 0.8})
+        found = search_elements(t, error, CENTRES, templates)
+        self.assertIn("Zz", found.elements)
+        check = check_isotopes(t, error, CENTRES, found, templates, transmission, seen)[
+            "Ag"
+        ]
+        self.assertEqual(check.verdict, "not natural")
+        np.testing.assert_allclose(check.fractions, [0.2, 0.8], atol=0.02)
+        self.assertEqual(check.not_needed, ["Zz"])
+        self.assertIn("Zz not needed", check.summary())
 
     def test_the_summary_names_the_shares_and_the_verdict(self):
         text = self._check({"Ag-107": 0.7, "Ag-109": 0.3}).summary()
@@ -107,25 +126,25 @@ class CheckTests(unittest.TestCase):
         self.assertIn("not natural", text)
         self.assertEqual(self._check(NATURAL).summary(), "isotopes of Ag: natural")
 
-    def test_isotopes_too_weak_to_measure_get_no_share(self):
+    def test_isotopes_without_resonances_get_no_share(self):
         abundances = {"Ag-107": 0.5, "Ag-109": 0.4, "Ag-110": 0.05, "Ag-111": 0.05}
         with mock.patch(
             "nrti_analysis.analysis.isotopes.natural_isotopes",
-            lambda element: dict(abundances),
+            natural_of(abundances),
         ):
             t, error = measured(abundances)
             found = search_elements(t, error, CENTRES, self.templates)
             check = check_isotopes(
                 t, error, CENTRES, found, self.templates, transmission, seen
             )["Ag"]
-        self.assertEqual(check.isotopes, ["Ag-107", "Ag-109"])
-        self.assertEqual(check.not_measured, ["Ag-110", "Ag-111"])
+        self.assertEqual(check.isotopes, ["Ag-107", "Ag-109", "Ag-111"])
+        self.assertEqual(check.not_measured, ["Ag-110"])
         self.assertAlmostEqual(sum(check.fractions), 1.0)
 
     def test_an_element_with_one_isotope_is_not_checked(self):
         with mock.patch(
             "nrti_analysis.analysis.isotopes.natural_isotopes",
-            lambda element: {"Ag-107": 1.0},
+            lambda element: {f"{element}-107": 1.0},
         ):
             t, error = measured(NATURAL)
             found = search_elements(t, error, CENTRES, self.templates)
@@ -167,7 +186,6 @@ class VerdictTests(unittest.TestCase):
             element="Ag",
             isotopes=["Ag-107", "Ag-109"],
             fractions=[0.6, 0.4],
-            errors=[0.01, 0.01],
             natural=[0.52, 0.48],
             chi2_natural=natural,
             chi2_isotopes=isotopes,
@@ -188,11 +206,10 @@ class VerdictTests(unittest.TestCase):
     def test_a_significant_improvement_that_halves_the_misfit_is_not_natural(self):
         self.assertEqual(self._check(3000.0, 1400.0).verdict, "not natural")
 
-    def test_an_undetermined_share_is_shown_without_an_error(self):
-        check = self._check(3000.0, 1000.0)
-        check.errors = [float("nan"), 7.0]
-        self.assertIn("± —", check.summary())
-        self.assertIsNone(check.to_dict()["errors"][0])
+    def test_the_plain_values_have_the_verdict(self):
+        values = self._check(3000.0, 1000.0).to_dict()
+        self.assertEqual(values["verdict"], "not natural")
+        self.assertIsNone(values["refit"])
 
 
 if __name__ == "__main__":
