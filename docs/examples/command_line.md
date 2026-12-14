@@ -44,7 +44,8 @@ wrote results.json
 
 `--calibrate` finds the true flight path first, and `--fit` identifies the
 elements by the fit. Add `--cnn-model cnn.safetensors` to use the CNN as
-well. Several segmentations can be given at once, and each run is
+well; `nrti-train-cnn` trains one for the run's bins (see
+[Training a network](../methods/cnn.md#training-a-network)). Several segmentations can be given at once, and each run is
 calibrated on its own.
 
 `results.json` holds what was found for each section:

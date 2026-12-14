@@ -11,7 +11,7 @@ under `src/`:
 | `src/nrti_analysis/analysis/` | Segmentation, calibration, the fit, the CNN, synthesis, and the dictionary and ENDF fits |
 | `src/nrti_analysis/endf_data/` | Finding, reading and reconstructing ENDF cross-sections |
 | `src/nrti_analysis/models/` | Trained networks shipped with the package |
-| `scripts/` | Research and training tools that are not part of the package |
+| `scripts/` | Research tools that are not part of the package |
 | `tests/` | The unit tests |
 | `docs/` | This site |
 
@@ -24,7 +24,7 @@ and `scripts/` run from any folder.
 | Environment | What it adds | Example |
 |---|---|---|
 | `default` | Mantid and the scientific libraries | `pixi run nrti-segment --help` |
-| `ml` | PyTorch (CPU) and safetensors, for the CNN | `pixi run -e ml python scripts/train_cnn.py ...` |
+| `ml` | PyTorch (CPU) and safetensors, for the CNN | `pixi run -e ml nrti-train-cnn ...` |
 | `docs` | Sphinx, to build this site | `pixi run -e docs docs` |
 
 ## Tests
@@ -115,8 +115,11 @@ pixi run python scripts/build_visibility_table.py
 
 ## Training the CNN
 
-`scripts/train_cnn.py` trains a network on synthetic spectra made from the
-ENDF cross-sections, and tests it on the measured standards:
+`nrti-train-cnn` ({mod}`~nrti_analysis.analysis.training`) trains a network
+for a run's bins (see [Training a network](methods/cnn.md#training-a-network)).
+`scripts/train_cnn.py` is its research counterpart: it trains on the grid of
+the dictionary of measured standards, with their brightness, and scores the
+network on those standards against a linear baseline:
 
 ```bash
 pixi run -e ml python scripts/train_cnn.py \
@@ -134,9 +137,10 @@ The main options:
 | `--count-range LOW HIGH` | The counts per bin of the training spectra |
 | `--features ratio\|depth` | Whether the network reads $T$ or $-\ln T$, relative to the median |
 
-Run it with `--help` for the rest. `calibrate_thresholds` in the same
-script sets a threshold per element from held-out synthetic spectra, and
-`scripts/convert_model.py --thresholds` stores them with the network.
+Run it with `--help` for the rest. To store thresholds with a network the
+script saved, set them with
+{func}`~nrti_analysis.analysis.training.calibrate_thresholds` and use
+`scripts/convert_model.py --thresholds`.
 
 To ship a network with the package, put it in `src/nrti_analysis/models/`
 as `<name>.safetensors`. It is then loaded by name, for example

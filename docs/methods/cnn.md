@@ -15,8 +15,8 @@ way, and it is moved onto the calibrated energy axis first when the
 calibration was run.
 
 The networks are trained on spectra made from the ENDF cross-sections, with
-random thicknesses, counting noise and mixtures, and the training is done
-by the developers (see [Developing](../developing.md#training-the-cnn)).
+random thicknesses, counting noise and mixtures (see
+[Training a network](#training-a-network)).
 
 :::{warning}
 A network only knows the elements it was trained on. An element it was not
@@ -24,8 +24,9 @@ trained on is either missed or reported as one it knows. Use the
 [fit](fit.md) to look for anything else.
 :::
 
-A network is also trained for one instrument's resolution and binning,
-which is saved with it. A run from another instrument gives a warning.
+A network is also trained for one instrument's resolution and one set of
+energy bins, which are saved with it. A run from another instrument gives a
+warning, and a run binned differently is refused.
 
 ## The answer
 
@@ -73,10 +74,63 @@ broadens the dips, so a thicker piece of a strong absorber leaves a residue
 shaped like its own resonances. Set `cnn_layers=False` (`--no-layers`) to
 turn the layer test off.
 
+## Training a network
+
+A network can be trained for the bins, instrument and flux of a run, and for
+the elements expected in it. Training needs PyTorch and safetensors, as the
+CNN does, and uses the ENDF database. From a segmentation saved by
+`nrti-segment`:
+
+```bash
+nrti-train-cnn --segmentation regions.npz --elements Au In Ag Gd Ta --output cnn.safetensors
+```
+
+or in Python, from a segmentation:
+
+```python
+from nrti_analysis import NRTIAnalysis
+from nrti_analysis.analysis.training import train_network
+
+sections = NRTIAnalysis(sample="sample.nxs", empty="empty.nxs").segment()
+network = train_network(
+    sections.x_bins,
+    ["Au", "In", "Ag", "Gd", "Ta"],
+    flux=sections.flux,
+    instrument=sections.instrument,
+    flight_path=sections.used_flight_path,
+)
+network.save("cnn.safetensors")
+```
+
+The training spectra are made on the run's bins, with the instrument's
+resolution and the run's flux for the counting noise:
+
+- Every combination of up to `max_elements` (2) of the elements gets
+  `n_samples` (50) spectra. Each element's areal density is drawn
+  log-uniformly from the thinnest sample that is `detect_sigma` (5σ) from
+  flat at the highest counts, to the thickest whose median transmission is
+  5 %, at most $10^4$ times the thinnest and `max_density` (0.3 atoms per
+  barn).
+- An element is labelled present only when its own absorption is
+  `detect_sigma` from flat at that spectrum's counts, which are drawn
+  log-uniformly over `count_range` (300 to 300 000 per bin).
+- With `augment` (on), each spectrum also gets an energy-scale error of up
+  to 0.5 %, a resolution width of 0.8 to 1.25 times the instrument's, a flat
+  background of up to 5 % and a baseline wave of up to 1 %.
+- `ensemble` (5) networks are trained, each on its own spectra from its own
+  starting weights, and their probabilities are averaged.
+- With `false_positive_rate` (`--false-positive-rate`), each element's
+  threshold is set so that it is called in that share of held-out synthetic
+  spectra without it, and saved with the network. Without it, 0.5 is used.
+
+The time grows with the number of combinations: $n$ elements give
+$n(n+1)/2$ combinations of up to two. Run `nrti-train-cnn --help` for every
+option.
+
 ## Model files
 
 A network is a `.safetensors` file. It holds the weights, the classes, the
-settings needed to rebuild the network, how it reads a spectrum, and its
-thresholds. Unlike a pickled PyTorch checkpoint, loading it cannot run
+settings needed to rebuild the network, how it reads a spectrum, its
+thresholds, its instrument and energy bins, and the training settings. Unlike a pickled PyTorch checkpoint, loading it cannot run
 code. See {mod}`~nrti_analysis.analysis.cnn` for loading one and predicting
 with it directly.
