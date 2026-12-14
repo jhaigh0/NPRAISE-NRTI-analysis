@@ -7,15 +7,12 @@ so that the default environment can still run the whole suite.
 
 import json
 import pickle
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 try:
     import torch
@@ -230,7 +227,7 @@ class MixtureDatasetTests(unittest.TestCase):
         cls._tmp.cleanup()
 
     def test_every_combination_gets_its_spectra(self):
-        from train_cnn import build_mixture_dataset
+        from nrti_analysis.analysis.training import build_mixture_dataset
 
         spectra, targets = build_mixture_dataset(
             self.generator, ["Ag", "Au"], n_samples=6, max_elements=2
@@ -241,7 +238,7 @@ class MixtureDatasetTests(unittest.TestCase):
         self.assertTrue(np.all(np.isin(targets, [0.0, 1.0])))
 
     def test_only_the_elements_of_a_spectrum_can_be_labelled(self):
-        from train_cnn import build_mixture_dataset
+        from nrti_analysis.analysis.training import build_mixture_dataset
 
         _, targets = build_mixture_dataset(
             self.generator, ["Ag", "Au"], n_samples=6, max_elements=2
@@ -250,7 +247,7 @@ class MixtureDatasetTests(unittest.TestCase):
         np.testing.assert_array_equal(targets[6:12, 0], 0.0)
 
     def test_most_spectra_of_a_visible_range_are_labelled(self):
-        from train_cnn import build_mixture_dataset
+        from nrti_analysis.analysis.training import build_mixture_dataset
 
         _, targets = build_mixture_dataset(
             self.generator, ["Ag"], n_samples=40, max_elements=1
@@ -261,7 +258,7 @@ class MixtureDatasetTests(unittest.TestCase):
         self.assertLess(targets.mean(), 1.0)
 
     def test_the_settings_are_checked(self):
-        from train_cnn import build_mixture_dataset
+        from nrti_analysis.analysis.training import build_mixture_dataset
 
         with self.assertRaises(ValueError):
             build_mixture_dataset(self.generator, ["Ag"], max_elements=0)
@@ -269,7 +266,7 @@ class MixtureDatasetTests(unittest.TestCase):
             build_mixture_dataset(self.generator, ["Ag"], detect_sigma=0.0)
 
     def test_an_element_that_cannot_be_seen_raises(self):
-        from train_cnn import build_mixture_dataset
+        from nrti_analysis.analysis.training import build_mixture_dataset
 
         with self.assertRaises(ValueError):
             build_mixture_dataset(self.generator, ["Ag"], detect_sigma=1.0e9)
@@ -329,7 +326,7 @@ class MultilabelTests(unittest.TestCase):
     def test_training_learns_a_mixture(self):
         # Three made-up elements with dips in different places; a mixture
         # has the dips of both.
-        from train_cnn import train
+        from nrti_analysis.analysis.training import train
 
         rng = np.random.default_rng(0)
         n_features = 64
@@ -362,7 +359,7 @@ class MultilabelTests(unittest.TestCase):
         self.assertEqual(predictions, ["Ag+Cu"] * 3)
 
     def test_the_targets_need_their_classes(self):
-        from train_cnn import train
+        from nrti_analysis.analysis.training import train
 
         with self.assertRaises(ValueError):
             train(
@@ -543,16 +540,12 @@ class ClassifySectionsTests(unittest.TestCase):
         self.assertEqual([r["cnn"]["element"] for r in given], ["Ag+Au", "Ag+Au"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
 class CalibrationTests(unittest.TestCase):
     """Tests for the per-element thresholds."""
 
     def test_the_threshold_gives_the_false_positive_rate(self):
-        from train_cnn import calibrate_thresholds
+        from nrti_analysis.analysis.training import calibrate_thresholds
 
         rng = np.random.default_rng(0)
         targets = (rng.random((2000, 2)) < 0.3).astype(float)
@@ -567,14 +560,14 @@ class CalibrationTests(unittest.TestCase):
         self.assertLess(thresholds[0], thresholds[1])
 
     def test_the_present_spectra_do_not_count(self):
-        from train_cnn import calibrate_thresholds
+        from nrti_analysis.analysis.training import calibrate_thresholds
 
         probabilities = np.array([[0.1], [0.2], [0.99]])
         targets = np.array([[0], [0], [1]])
         self.assertLessEqual(calibrate_thresholds(probabilities, targets, 0.5)[0], 0.2)
 
     def test_the_inputs_are_checked(self):
-        from train_cnn import calibrate_thresholds
+        from nrti_analysis.analysis.training import calibrate_thresholds
 
         with self.assertRaises(ValueError):
             calibrate_thresholds(np.zeros((3, 2)), np.zeros((3, 1)))
@@ -582,3 +575,185 @@ class CalibrationTests(unittest.TestCase):
             calibrate_thresholds(np.zeros((3, 1)), np.zeros((3, 1)), 0.0)
         with self.assertRaises(ValueError):
             calibrate_thresholds(np.zeros((3, 1)), np.ones((3, 1)))
+
+
+@unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
+class BinningTests(unittest.TestCase):
+    """Tests that a network is only used on the binning it was trained on."""
+
+    def setUp(self):
+        torch.manual_seed(0)
+        self.classes = ["Ag", "Au"]
+        self.model = build_model(len(self.classes), 64, pool=8, multilabel=True)
+        self.edges = np.logspace(3.0, 5.7, 65)
+
+    def _saved(self, tmp, **kwargs):
+        path = save_model(
+            self.model, Path(tmp) / "cnn.safetensors", self.classes, **kwargs
+        )
+        return load_model(path)[0]
+
+    def test_the_bins_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            loaded = self._saved(tmp, x_bins=self.edges)
+        np.testing.assert_allclose(loaded.x_bins, self.edges)
+
+    def test_a_network_saved_without_bins_has_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(self._saved(tmp).x_bins)
+
+    def test_the_same_bins_are_accepted(self):
+        from nrti_analysis.analysis.cnn import binning_error
+
+        with tempfile.TemporaryDirectory() as tmp:
+            loaded = self._saved(tmp, x_bins=self.edges)
+        self.assertIsNone(binning_error(loaded, self.edges, 64))
+        self.assertIsNone(binning_error(loaded, None, 64))
+
+    def test_other_bins_are_refused(self):
+        from nrti_analysis.analysis.cnn import binning_error
+
+        with tempfile.TemporaryDirectory() as tmp:
+            loaded = self._saved(tmp, x_bins=self.edges)
+        self.assertIn("64 bins", binning_error(loaded, np.logspace(3, 5.7, 101), 100))
+        self.assertIn("other energies", binning_error(loaded, self.edges * 1.01, 64))
+
+    def test_sections_of_another_binning_are_not_classified(self):
+        from nrti_analysis.analysis.classify_sections import classify_sections
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "regions.npz"
+            np.savez(
+                path,
+                spectra_samples=np.ones((1, 100)),
+                open_beam=np.array([False]),
+                region_pixels=np.array([10]),
+            )
+            with self.assertRaisesRegex(ValueError, "64 bins"):
+                classify_sections(path, self.model, self.classes)
+
+
+@unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
+class TrainNetworkTests(unittest.TestCase):
+    """Tests for training a network on a run's own bins."""
+
+    @classmethod
+    def setUpClass(cls):
+        from nrti_analysis.analysis.training import train_network
+
+        cls.edges = np.logspace(3.0, 5.7, 65)
+        cls.network = train_network(
+            cls.edges,
+            ["Au", "Ag"],
+            flux=np.full(64, 1000.0),
+            n_samples=4,
+            ensemble=2,
+            epochs=2,
+            pool=8,
+            false_positive_rate=0.1,
+            verbose=False,
+        )
+
+    def test_the_classes_are_the_elements_in_order(self):
+        self.assertEqual(self.network.classes, ["Ag", "Au"])
+
+    def test_it_is_an_ensemble_with_thresholds(self):
+        from nrti_analysis.analysis.cnn import Ensemble
+
+        self.assertIsInstance(self.network.model, Ensemble)
+        self.assertEqual(self.network.thresholds.shape, (2,))
+
+    def test_the_network_survives_saving(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.network.save(Path(tmp) / "cnn.safetensors")
+            loaded, classes = load_model(path)
+            header = _header(path)
+        self.assertEqual(classes, ["Ag", "Au"])
+        np.testing.assert_allclose(loaded.x_bins, self.edges)
+        np.testing.assert_allclose(loaded.thresholds, self.network.thresholds)
+        self.assertEqual(loaded.instrument, self.network.instrument)
+        self.assertEqual(header["metadata"]["elements"], ["Ag", "Au"])
+        self.assertTrue(header["metadata"]["augment"])
+
+    def test_the_settings_are_checked(self):
+        from nrti_analysis.analysis.training import train_network
+
+        with self.assertRaises(ValueError):
+            train_network(self.edges, ["Ag"], ensemble=0)
+        with self.assertRaises(ValueError):
+            train_network(self.edges, [])
+
+    def test_training_without_a_test_set_gives_the_loss(self):
+        from nrti_analysis.analysis.training import train
+
+        rng = np.random.default_rng(0)
+        spectra = rng.uniform(0.5, 1.0, size=(20, 64))
+        targets = (rng.random((20, 2)) < 0.5).astype(float)
+        _, history = train(
+            spectra, targets, epochs=3, pool=8, classes=["Ag", "Au"], verbose=False
+        )
+        self.assertEqual(len(history), 3)
+        self.assertTrue(all(loss > 0 for loss in history))
+
+
+@unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
+class TrainCommandTests(unittest.TestCase):
+    """Tests for nrti-train-cnn."""
+
+    def test_a_network_is_written_for_the_segmentation(self):
+        from nrti_analysis.analysis.training import main
+
+        edges = np.logspace(3.0, 5.7, 65)
+        with tempfile.TemporaryDirectory() as tmp:
+            segmentation = Path(tmp) / "regions.npz"
+            np.savez(
+                segmentation,
+                spectra_samples=np.ones((1, 64)),
+                open_beam=np.array([False]),
+                region_pixels=np.array([10]),
+                empty_counts=np.full((1, 64), 1000.0),
+                x_bins=edges,
+                instrument=np.array("ngem"),
+            )
+            output = Path(tmp) / "cnn.safetensors"
+            with mock.patch("sys.stdout"):
+                code = main(
+                    [
+                        "--segmentation", str(segmentation),
+                        "--elements", "Au",
+                        "--output", str(output),
+                        "--n-samples", "4",
+                        "--ensemble", "1",
+                        "--epochs", "1",
+                    ]
+                )  # fmt: skip
+            self.assertEqual(code, 0)
+            loaded, classes = load_model(output)
+        self.assertEqual(classes, ["Au"])
+        self.assertEqual(loaded.instrument, "ngem")
+        np.testing.assert_allclose(loaded.x_bins, edges)
+
+    def test_a_segmentation_without_bins_is_refused(self):
+        from nrti_analysis.analysis.training import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            segmentation = Path(tmp) / "regions.npz"
+            np.savez(
+                segmentation,
+                spectra_samples=np.ones((1, 64)),
+                open_beam=np.array([False]),
+                region_pixels=np.array([10]),
+            )
+            with mock.patch("sys.stderr"):
+                code = main(
+                    [
+                        "--segmentation", str(segmentation),
+                        "--elements", "Au",
+                        "--output", str(Path(tmp) / "cnn.safetensors"),
+                    ]
+                )  # fmt: skip
+        self.assertEqual(code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

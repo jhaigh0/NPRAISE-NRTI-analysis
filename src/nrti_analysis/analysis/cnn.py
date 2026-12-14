@@ -2,8 +2,7 @@
 
 This module holds what is needed to use a trained network: building it,
 saving and loading it (as ``.safetensors`` files), and predicting with it.
-Training is not part of the installed package; the networks are trained by
-the developers.
+Networks are trained by :mod:`nrti_analysis.analysis.training`.
 """
 
 from __future__ import annotations
@@ -20,6 +19,7 @@ from nrti_analysis.instrument import get_instrument
 __all__ = [
     "FEATURES",
     "Ensemble",
+    "binning_error",
     "build_model",
     "bundled_models",
     "instrument_warning",
@@ -188,6 +188,7 @@ def save_model(
     metadata: dict | None = None,
     thresholds: Sequence[float] | None = None,
     instrument: str | None = None,
+    x_bins: np.ndarray | None = None,
 ) -> Path:
     """Save a trained network to a ``.safetensors`` file.
 
@@ -213,6 +214,7 @@ def save_model(
         instrument: The name of the instrument whose resolution and binning
             the network was trained for. By default
             :data:`nrti_analysis.instrument.DEFAULT`.
+        x_bins: The energy bin edges the network was trained on, in meV.
 
     Returns:
         The path that was written.
@@ -243,6 +245,8 @@ def save_model(
                 f"There are {len(values)} thresholds for {len(classes)} classes."
             )
         header["thresholds"] = values
+    if x_bins is not None:
+        header["x_bins"] = [float(x) for x in np.ravel(x_bins)]
     tensors = {
         f"member{i}.{name}": tensor.detach().cpu().contiguous()
         for i, member in enumerate(members)
@@ -309,9 +313,11 @@ def load_model(path: str | Path):
     Returns:
         The network (or :class:`Ensemble`), ready to predict, and the
         names of its classes. The network's ``thresholds`` are the
-        per-class thresholds saved with it, or None, and its ``instrument``
+        per-class thresholds saved with it, or None, its ``instrument``
         the name of the instrument it was trained for (the default
-        instrument for a network saved without one).
+        instrument for a network saved without one), and its ``x_bins`` the
+        energy bin edges it was trained on, or None when they were not
+        saved.
 
     Raises:
         FileNotFoundError: If there is no such file or shipped network.
@@ -339,6 +345,8 @@ def load_model(path: str | Path):
     thresholds = header.get("thresholds")
     model.thresholds = None if thresholds is None else np.asarray(thresholds, float)
     model.instrument = header.get("instrument", get_instrument().name)
+    edges = header.get("x_bins")
+    model.x_bins = None if edges is None else np.asarray(edges, dtype=float)
     return model, list(header["classes"])
 
 
@@ -360,6 +368,38 @@ def instrument_warning(model, instrument: str | None) -> str | None:
         f"from {instrument}: its resolution differs, so the network's answers "
         "may be wrong."
     )
+
+
+def binning_error(model, x_bins: np.ndarray | None, n_bins: int) -> str | None:
+    """Why a network cannot read spectra of a binning, or None if it can.
+
+    Args:
+        model: A network from :func:`load_model`.
+        x_bins: The spectra's energy bin edges, in meV, or None if unknown.
+        n_bins: The number of bins of the spectra.
+
+    Returns:
+        The reason, or None when the bins agree with those the network was
+        trained on (or those are not known).
+    """
+    members = model.members if isinstance(model, Ensemble) else [model]
+    expected = int(members[0].mean.shape[-1])
+    trained = getattr(model, "x_bins", None)
+    if n_bins != expected:
+        return (
+            f"The network reads spectra of {expected} bins, but these have "
+            f"{n_bins}. Train a network for this binning (nrti-train-cnn)."
+        )
+    if (
+        trained is not None
+        and x_bins is not None
+        and not np.allclose(np.asarray(x_bins, dtype=float), trained, rtol=1.0e-6)
+    ):
+        return (
+            "The spectra have the network's number of bins, but at other "
+            "energies. Train a network for this binning (nrti-train-cnn)."
+        )
+    return None
 
 
 def bundled_models() -> list[str]:

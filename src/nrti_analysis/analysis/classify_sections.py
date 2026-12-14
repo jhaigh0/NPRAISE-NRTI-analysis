@@ -3,7 +3,8 @@
 The sections come from :mod:`nrti_analysis.analysis.segmentation`. There are
 two ways of identifying them, which can be used on their own or together:
 
-- the **CNN** (``--cnn-model``): a network trained by ``scripts/train_cnn.py``;
+- the **CNN** (``--cnn-model``): a network trained by
+  :mod:`nrti_analysis.analysis.training`;
 - the **fit** (``--fit``): a greedy fit of the ENDF cross-section templates
   of every candidate element (:mod:`nrti_analysis.analysis.element_search`).
 
@@ -15,9 +16,9 @@ of the elements it was trained on. A section of anything else gets the
 nearest of those, often with a high probability, so check the answer
 against the spectrum.
 
-A multi-label CNN (``scripts/train_cnn.py --max-elements 2``) says yes or no to
-each element on its own, so a section can come out as ``Gd+Ta``, or as
-``none`` when no element passes the threshold.
+A multi-label CNN (the kind :mod:`nrti_analysis.analysis.training` trains)
+says yes or no to each element on its own, so a section can come out as
+``Gd+Ta``, or as ``none`` when no element passes the threshold.
 
 A faint element on top of a strong one is hard to see in the whole
 spectrum. When a section is another section with something on top (a Gd
@@ -47,6 +48,7 @@ from pathlib import Path
 import numpy as np
 
 from nrti_analysis.analysis.cnn import (
+    binning_error,
     instrument_warning,
     load_model,
     member_probabilities,
@@ -337,6 +339,10 @@ def classify_sections(
         ``element``, the ``top`` most likely elements with their
         ``probabilities`` and ``spread``, and the ``layer`` on top of
         another section, when it is one.
+
+    Raises:
+        ValueError: If the sections are not binned like the spectra the
+            network was trained on.
     """
     data = load_sections(path)
     spectra = np.asarray(data["spectra_samples"], dtype=float)
@@ -345,6 +351,9 @@ def classify_sections(
     errors = None if errors is None else np.asarray(errors, dtype=float)
     edges = data.get("x_bins")
     edges = None if edges is None else np.asarray(edges, dtype=float)
+    problem = binning_error(model, edges, spectra.shape[1])
+    if problem is not None:
+        raise ValueError(problem)
 
     if energy_scale != 1.0:
         if edges is None:
@@ -528,7 +537,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="cnn_model",
         type=Path,
         default=None,
-        help="Classify with this network from scripts/train_cnn.py, or 'default' "
+        help="Classify with this network (from nrti-train-cnn), or 'default' "
         "for the one shipped with the package.",
     )
     parser.add_argument(
