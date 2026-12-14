@@ -9,4 +9,6 @@ To ship a network, save it with `save_model` (or convert an older `.pt`
 checkpoint with `scripts/convert_model.py`, storing its thresholds with
 `--thresholds`) and put it here as `<name>.safetensors`.
 
-No network is shipped yet.
+`default.safetensors` is an ensemble of 5 networks for Ag, Au, Cu, Gd, Hg,
+In, Mn, Nb, Ta and Zn, trained with `train_network` at its default settings
+for the nGEM instrument, on 1246 bins from 1 to 500 eV.
