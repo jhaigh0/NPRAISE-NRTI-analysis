@@ -36,7 +36,7 @@ Each neutron in a time bin is transmitted with the probability for its
 own true energy, so what is measured is the average of the
 transmission over the resolution. Smoothing the cross-section first,
 `exp(-N R⊗σ)`, is only right for thin samples: at an optical depth of
-ten at the peak of a narrow resonance it makes the dip nearly black,
+ten at the peak of a narrow resonance it brings the dip's transmission close to zero,
 and a fit with it gets the areal density low by a factor of two. Only
 the Doppler broadening belongs on `σ`, because it comes from the motion
 of the nuclei of the sample.

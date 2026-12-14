@@ -28,7 +28,8 @@ absorption of the elements of a sample adds:
   just to bend the background.
 - `T_j` is an element's ENDF transmission at one of four thicknesses,
   broadened like the measurement. The thickness closest in shape is
-  used, because black dips saturate.
+  used, because a dip that saturates at T = 0 widens rather than
+  deepens with thickness.
 - `k_j` scales the optical depth and must be positive.
 - Each bin is weighted by `T/σ` (the error of `ln T`), and bins below
   T = 0.003 are left out.

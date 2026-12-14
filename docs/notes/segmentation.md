@@ -37,9 +37,9 @@ half the frames of its empty run. The steps are:
    same material at another thickness (`T_a = T_b ** k`), are merged.
    The thickness test also allows one region a little more background
    (`(T_b ** k + beta * T_open) / (1 + beta)`, with `beta` up to
-   `--max-background`, 0.15). The rim of a foil picks up a long-range blur
-   of the nearby open beam, which fills in the black resonances where the
-   flux is low; without this a foil splits into a core and a rim. The same
+   `--max-background`, 0.15). The detector's long-range blur spreads
+   open-beam neutrons onto the rim of a foil, raising the transmission of
+   saturated resonances, where the foil itself transmits almost none; without this a foil splits into a core and a rim. The same
    model describes a foil with fine holes, so the two allowances together
    are also the limit below which a mix counts as the same section: on
    synthetic data a mix of material A with 10 % of material B is already a
@@ -76,7 +76,7 @@ the selections (`--l2`, 0.63 m by default). The steps above need counts,
 so the counts are put back from the uncertainties (`pseudo_counts`): for a
 ratio of two Poisson counts, `sigma**2 = T (1 + T) / O`, which gives the
 empty counts `O` and then `S = T O`. That fails where `T` is near zero (a
-black resonance) or the error is zero (outside the beam), so `O` is fitted
+saturated resonance) or the error is zero (outside the beam), so `O` is fitted
 as a pixel level times a flux spectrum, by medians over the bins where `T`
 is above 0.2. The transmissions are kept exactly; only the noise model is
 rebuilt, and on the 2Dmaps files a pixel's chi-squared per degree of

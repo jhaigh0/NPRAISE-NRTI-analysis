@@ -19,11 +19,12 @@ $$
   run, scattering, $1/v$ absorption and slow trends.
 - $T_j$ is an element's ENDF transmission at one of a few thicknesses,
   broadened like the measurement. Thin and thick templates differ in shape,
-  because black dips saturate, so the thickness closest in shape is used.
+  because a strong dip saturates at zero transmission and widens rather
+  than deepens, so the thickness closest in shape is used.
 - $k_j$ scales the template's optical depth.
 - Each bin is weighted by $T/\sigma_T$, the inverse of the error of
   $\ln T$. Bins darker than `fit_min_transmission` (0.003) are left out,
-  since $\ln T$ of a black dip is only noise.
+  since $\ln T$ near zero transmission is only noise.
 
 ## The search
 
@@ -37,6 +38,36 @@ Scaling by the reduced $\chi^2$ matters for strong spectra. The ENDF dips
 never match the measured ones exactly, so even the best model of a strong
 spectrum leaves a reduced $\chi^2$ well above 1, and without the scaling
 every such spectrum would collect spurious elements.
+
+## The floor
+
+Where a section covers the sample only in part, some of the beam passes
+beside it, and the measured transmission is
+
+$$
+T_\text{measured} = (1 - a)\,T + a
+$$
+
+so no dip can fall below the floor $a$. A thick sample's strongest dips
+then have flat bottoms at $a$ rather than falling to zero. The model above
+cannot make a flat bottom, and without a floor the fit chooses the wrong
+thickness and makes up the difference with other elements whose dips lie
+next to the flattened one.
+
+So the fit takes a constant $a$ off the spectrum (`fit_floor`, on by
+default; `nrti-classify --fit --no-floor` turns it off). A floor is only
+tried when the spectrum has a flat bottom: the bins within $3\sigma$ of
+the darkest span at least 2.5 % in energy, and they are a small part of
+the spectrum. Those bins are left out, since with the floor taken off
+they are noise about zero. The search is run at a few floors up to
+$3\sigma$ above the darkest bin, and the best floor is refined. It is kept
+only when it lowers $\chi^2$, on the same bins, by as much as an element
+must; it is then shown in the summary, and the reduced $\chi^2$ are those
+of the bins fitted:
+
+```text
+fit: Au(573745) (reduced chi2 777.2 -> 8.9, floor 0.078)
+```
 
 ## Reading the output
 
@@ -91,15 +122,18 @@ as likely to be a poor fit as an enrichment. An enriched sample changes
 the dips so much that the fit improves several times over.
 
 ```text
-fit: Ag(1016353) Au(78157) Cs(88823) Ta(21540)? Dy(8337)? Tm(5610)? (reduced chi2 1105.9 -> 123.6)
-isotopes of Ag: Ag-107 0.0 %, Ag-109 100.0 % (natural 52 %, 48 %): not natural (χ² 152552 -> 71067); with them, Dy not needed
+fit: Au(263090) Cs(88798) Ag(24239) Tm(4514)? Ta(2665)? (reduced chi2 673.0 -> 80.3, floor 0.097)
+isotopes of Ag: Ag-107 1.7 %, Ag-109 98.3 % (natural 52 %, 48 %): not natural (χ² 96956 -> 17048); with them, Au, Cs, Tm, Ta not needed
 ```
 
 The shares are atomic fractions among the isotopes with resonances in
 range, given only when the verdict is *not natural*. They add up the
 isotope templates chosen and the element's own, split in its natural
 proportions, and are as rough as the fit's amounts. The elements after
-"with them" are those of the fit that the second search did without. In
+"with them" are those of the fit that the second search did without. As in
+this example, the natural element can fit a sample of almost one isotope
+so badly that the fit lists other elements first, so for such a sample
+the fit's elements should be read with the check. In
 Python, each section gains `section["isotopes"]`, a dict of
 {class}`~nrti_analysis.analysis.isotopes.IsotopeCheck` by element, with
 the second search in `.refit`.

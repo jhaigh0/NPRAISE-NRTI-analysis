@@ -71,8 +71,8 @@ pixi run -e ml python scripts/train_cnn.py --dictionary dictionary_all_elements.
 Two things make the multi-label training set work:
 
 - **Each element has its own density range.** One range in atoms per barn
-  for every element cannot work: Au is visible from 5e-7 and black well
-  before 1e-2, while Fe only shows from about 0.16. Each element draws its
+  for every element cannot work: Au is visible from 5e-7 and its strongest
+  resonance saturates (T near 0) well before 1e-2, while Fe only shows from about 0.16. Each element draws its
   density log-uniformly over the range in which it can be seen
   (`SyntheticGenerator.visible_density_range`), from the density where its
   shape is 5σ from flat with the most counts, up to 1e4 times that, a
@@ -149,7 +149,7 @@ uses it. On the same settings (`--max-elements 2 --count-range 300
 | `ratio` (default) | 0.714 | 0.714 | Gd 0.62 | 0.35 to 0.43 |
 | `depth` | 0.619 | 0.476 | `none` (Gd 0.43) | 0.47 to 0.52 |
 
-The log stretches the deep, nearly black dips and the low-count bins,
+The log stretches the saturated dips (T near 0) and the low-count bins,
 which are the noisiest parts of a spectrum. The linear model suffers most:
 it calls In as In plus up to four other elements. The false Au in the
 Ta sections also grows. Ta's large resonance near 4.3 eV is close to

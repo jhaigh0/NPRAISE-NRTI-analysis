@@ -43,8 +43,9 @@ A run that is already divided by its empty run is given as `normalised=`
    T_a = \frac{T_b^{\,k} + \beta\, T_\text{open}}{1 + \beta}
    $$
 
-   This is the light that reaches the rim of a foil from the open beam
-   beside it, and it fills in the black resonances where the flux is low.
+   This models open-beam neutrons that the detector's long-range blur
+   spreads onto the rim of a foil. They raise the transmission of
+   saturated resonances, where the foil itself transmits almost none.
    The same model describes a foil with fine holes.
 6. **Boundaries.** A region whose spectrum is a mix of two others, and that
    is a thin strip between them, such as the blurred edge of a foil, is
