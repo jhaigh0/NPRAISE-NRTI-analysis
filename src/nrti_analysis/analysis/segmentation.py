@@ -1950,7 +1950,11 @@ def workspace_run(ws) -> LoadedRun:
 
 
 def _load_counts(path: Path, key: str | None) -> LoadedRun:
-    """Load counts from a Mantid file or from an array in a .npz file."""
+    """Load counts from a Mantid file, an array in a .npz file or a LumaCam run."""
+    from nrti_analysis.loading.lumacam import is_lumacam_run, load_lumacam
+
+    if is_lumacam_run(path):
+        return load_lumacam(path)
     if path.suffix == ".npz":
         with np.load(path) as data:
             if key is None:
@@ -2092,10 +2096,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
-        "--sample", type=Path, default=None, help="The sample run (.nxs, or .npz)."
+        "--sample",
+        type=Path,
+        default=None,
+        help="The sample run (.nxs, .npz, or a LumaCam run directory).",
     )
     parser.add_argument(
-        "--empty", type=Path, default=None, help="The empty run (.nxs, or .npz)."
+        "--empty",
+        type=Path,
+        default=None,
+        help="The empty run (.nxs, .npz, or a LumaCam run directory).",
     )
     parser.add_argument(
         "--normalised",

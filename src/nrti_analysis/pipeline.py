@@ -120,8 +120,9 @@ class NRTIAnalysis:
 
     Attributes:
         sample: The sample run: a file (``.nxs``, or ``.npz`` with
-            ``sample_key``), a Mantid workspace or its name, or an array of
-            counts (pixels, bins) or (rows, cols, bins).
+            ``sample_key``), a LumaCam run directory, a Mantid workspace or
+            its name, or an array of counts (pixels, bins) or
+            (rows, cols, bins).
         empty: The empty (open-beam) run, given the same way.
         normalised: A run already divided by its empty run, with its
             uncertainties: a file, or a workspace or its name.

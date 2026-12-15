@@ -22,6 +22,7 @@ import numpy as np
 __all__ = [
     "DEFAULT",
     "INSTRUMENTS",
+    "LUMACAM",
     "NGEM",
     "Instrument",
     "flight_path_of",
@@ -55,6 +56,9 @@ class Instrument:
         flux: An empty-beam run of the instrument (``.npz``) whose spectrum
             gives the shape of its flux, used where a run has no empty run
             of its own, or None to take the flux as flat.
+        time_offset: The time of flight at the start of the first raw
+            time bin, in seconds, for data saved as time frames
+            (:mod:`nrti_analysis.loading.lumacam`).
     """
 
     name: str
@@ -66,6 +70,7 @@ class Instrument:
     detector_width: float
     detector_bank: str
     flux: Path | None
+    time_offset: float = 0.0
 
     @property
     def flight_path(self) -> float:
@@ -88,7 +93,24 @@ NGEM = Instrument(
     flux=_ANALYSIS / "open_beam_flux.npz",
 )
 
-INSTRUMENTS = {instrument.name: instrument for instrument in (NGEM,)}
+# The LumaCam event camera on INES. Its runs are saved as one image per
+# 1 us frame from the start of the pulse; with the nGEM geometry this puts
+# the Au, Ta and In resonances within 1 % of ENDF. The detector width is
+# nGEM's until it is measured from a LumaCam gold run.
+LUMACAM = Instrument(
+    name="lumacam",
+    mantid_name="LUMACAM",
+    source_distance=22.8,
+    detector_distance=0.63,
+    time_bin=1.0e-6,
+    moderator_pulse=400.0e-9,
+    detector_width=0.00775,
+    detector_bank="",
+    flux=_ANALYSIS / "lumacam_flux.npz",
+    time_offset=0.0,
+)
+
+INSTRUMENTS = {instrument.name: instrument for instrument in (NGEM, LUMACAM)}
 
 # The instrument of runs that do not say which they are from.
 DEFAULT = NGEM

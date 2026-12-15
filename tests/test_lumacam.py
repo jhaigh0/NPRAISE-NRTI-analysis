@@ -1,0 +1,173 @@
+"""Tests for reading LumaCam runs."""
+
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from nrti_analysis.analysis.segmentation import _load_counts
+from nrti_analysis.instrument import LUMACAM, get_instrument
+from nrti_analysis.loading.lumacam import (
+    energy_grid,
+    frame_energies,
+    is_lumacam_run,
+    load_lumacam,
+    read_tiff_stack,
+    read_triggers,
+    rebin_frames,
+)
+
+
+def write_tiff(path: Path, stack: np.ndarray, big_endian: bool = False) -> None:
+    """Write (rows, cols, pages) as an uncompressed multi-page TIFF, one strip per page."""
+    end = ">" if big_endian else "<"
+    rows, cols, pages = stack.shape
+    data = stack.astype(np.dtype(np.uint32).newbyteorder(end))
+    out = bytearray(b"MM" if big_endian else b"II")
+    out += struct.pack(end + "HI", 42, 8)
+    size = rows * cols * 4
+    for page in range(pages):
+        ifd_at = len(out)
+        image_at = ifd_at + 2 + 9 * 12 + 4
+        entries = [
+            (256, 4, 1, cols),
+            (257, 4, 1, rows),
+            (258, 3, 1, 32),
+            (259, 3, 1, 1),
+            (262, 3, 1, 1),
+            (273, 4, 1, image_at),
+            (277, 3, 1, 1),
+            (279, 4, 1, size),
+            (339, 3, 1, 1),
+        ]
+        out += struct.pack(end + "H", len(entries))
+        for tag, kind, count, value in entries:
+            if kind == 3:
+                out += struct.pack(end + "HHIHH", tag, kind, count, value, 0)
+            else:
+                out += struct.pack(end + "HHII", tag, kind, count, value)
+        last = page == pages - 1
+        out += struct.pack(end + "I", 0 if last else image_at + size)
+        out += np.ascontiguousarray(data[:, :, page]).tobytes()
+    path.write_bytes(bytes(out))
+
+
+def make_run(directory: Path, stack: np.ndarray, triggers: int | None = 100) -> Path:
+    (directory / "final").mkdir(parents=True)
+    write_tiff(directory / "final" / "image", stack)
+    if triggers is not None:
+        (directory / "log.txt").write_text(
+            "info: reconstructing\n"
+            f"info:    2026-09-21 17:39:55: External Triggers: {triggers} for image\n"
+        )
+    return directory
+
+
+class TiffTests(unittest.TestCase):
+    def test_a_stack_is_read_page_by_page_in_either_byte_order(self):
+        stack = np.arange(3 * 4 * 5, dtype=np.uint32).reshape(3, 4, 5)
+        with tempfile.TemporaryDirectory() as folder:
+            for big in (False, True):
+                path = Path(folder) / f"stack{big}.tif"
+                write_tiff(path, stack, big_endian=big)
+                np.testing.assert_array_equal(read_tiff_stack(path), stack)
+
+    def test_a_file_that_is_not_a_tiff_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "image"
+            path.write_bytes(b"not a tiff at all")
+            with self.assertRaises(ValueError):
+                read_tiff_stack(path)
+
+
+class LogTests(unittest.TestCase):
+    def test_the_triggers_are_read_from_the_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run = make_run(Path(folder) / "1", np.ones((2, 2, 3)), triggers=17222)
+            self.assertEqual(read_triggers(run), 17222)
+            self.assertEqual(read_triggers(run / "final" / "image"), 17222)
+
+    def test_a_run_without_a_log_has_no_triggers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run = make_run(Path(folder) / "1", np.ones((2, 2, 3)), triggers=None)
+            self.assertIsNone(read_triggers(run))
+
+
+class EnergyTests(unittest.TestCase):
+    def test_the_gold_resonance_falls_where_it_is_measured(self):
+        # Au's 4.906 eV dip is centred on frame 764 of a LumaCam run
+        edges = frame_energies(2000, LUMACAM)
+        centre = np.sqrt(edges[764] * edges[765])
+        self.assertAlmostEqual(centre, 4.906, delta=0.01)
+
+    def test_edges_before_time_zero_have_no_energy(self):
+        edges = frame_energies(10, LUMACAM)
+        self.assertTrue(np.isnan(edges[0]))
+        self.assertTrue(np.all(np.diff(edges[1:]) < 0))
+
+    def test_the_default_grid_is_the_ngem_grid(self):
+        edges = energy_grid()
+        self.assertEqual(edges.size, 1247)
+        self.assertEqual(edges[0], 1000.0)
+        self.assertEqual(edges[-1], 500000.0)
+        np.testing.assert_allclose(edges[1:-1] / edges[:-2], 1.005)
+
+    def test_a_wide_last_bin_is_kept_as_its_own(self):
+        edges = energy_grid((1.0, 1.0 * 1.005**3 * 1.004), 0.005)
+        self.assertEqual(edges.size, 5)
+
+    def test_rebinning_keeps_the_counts_of_frames_inside_the_grid(self):
+        x_bins = energy_grid((1.0, 100.0))
+        edges = frame_energies(1000, LUMACAM)
+        inside = (np.fmin(edges[:-1], edges[1:]) >= 1.0) & (
+            np.fmax(edges[:-1], edges[1:]) <= 100.0
+        )
+        shares = rebin_frames(edges, x_bins).toarray()
+        np.testing.assert_allclose(shares[inside].sum(axis=1), 1.0)
+        self.assertTrue(np.all(shares[~inside].sum(axis=1) < 1.0 + 1e-12))
+
+
+class LoadTests(unittest.TestCase):
+    def test_a_run_is_loaded_as_counts_on_the_energy_grid(self):
+        rng = np.random.default_rng(0)
+        stack = rng.poisson(5.0, (4, 3, 2000)).astype(np.uint32)
+        with tempfile.TemporaryDirectory() as folder:
+            path = make_run(Path(folder) / "27376", stack)
+            self.assertTrue(is_lumacam_run(path))
+            self.assertTrue(is_lumacam_run(path / "final" / "image"))
+            run = load_lumacam(path)
+        self.assertEqual(run.counts.shape, (4, 3, 1246))
+        self.assertEqual(run.shape, (4, 3))
+        self.assertEqual(run.frames, 100)
+        self.assertIs(run.geometry.instrument, LUMACAM)
+        self.assertAlmostEqual(run.geometry.flight_path, LUMACAM.flight_path)
+        # every count of a frame wholly inside 1-500 eV is kept
+        edges = frame_energies(2000, LUMACAM)
+        inside = (np.fmin(edges[:-1], edges[1:]) >= 1.0) & (
+            np.fmax(edges[:-1], edges[1:]) <= 500.0
+        )
+        self.assertGreaterEqual(run.counts.sum(), stack[:, :, inside].sum() - 1e-3)
+        self.assertLessEqual(run.counts.sum(), stack.sum())
+
+    def test_runs_are_recognised_where_counts_are_loaded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = make_run(Path(folder) / "1", np.ones((2, 2, 2000), dtype=np.uint32))
+            self.assertFalse(is_lumacam_run(Path(folder)))
+            run = _load_counts(path, None)
+        self.assertEqual(run.counts.shape, (2, 2, 1246))
+        self.assertIs(run.geometry.instrument, LUMACAM)
+
+
+class PresetTests(unittest.TestCase):
+    def test_the_preset_is_found_by_name_and_ships_its_flux(self):
+        self.assertIs(get_instrument("lumacam"), LUMACAM)
+        self.assertTrue(LUMACAM.flux.exists())
+        with np.load(LUMACAM.flux) as data:
+            np.testing.assert_allclose(data["x_bins"], energy_grid())
+            self.assertTrue(np.all(data["counts"] > 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
