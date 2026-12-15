@@ -834,9 +834,9 @@ def segmentation_scale(
     *,
     flight_path_range: tuple[float, float] | None = None,
     used_flight_path: float = DEFAULT_USED_FLIGHT_PATH,
-    fit_time_offset: bool = True,
+    fit_time_offset: bool = False,
 ) -> ScaleEstimate:
-    """The energy scale and time offset of a segmentation's run, from its sections' dips.
+    """The energy scale (and time offset) of a segmentation's run, from its sections' dips.
 
     Args:
         source: The ``.npz`` file written by ``save_segmentation``, or the
@@ -877,7 +877,7 @@ def segmentation_scale(
 def main(argv: Sequence[str] | None = None) -> int:
     """Estimate the energy scale of one or more segmentations."""
     parser = argparse.ArgumentParser(
-        description="Find a run's energy scale (its true flight path) and time offset "
+        description="Find a run's energy scale (its true flight path) "
         "from its resonances.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
@@ -906,9 +906,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "(default: the one saved with each segmentation).",
     )
     parser.add_argument(
-        "--no-time-offset",
+        "--time-offset",
         action="store_true",
-        help="Fit the energy scale alone, with no time offset.",
+        help="Fit a time offset with the energy scale.",
     )
     args = parser.parse_args(argv)
 
@@ -935,7 +935,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 scales=scales,
                 used_flight_path=used,
                 skip=open_beam,
-                fit_time_offset=not args.no_time_offset,
+                fit_time_offset=args.time_offset,
             )
         except ValueError as exc:
             print(f"Error: {path}: {exc}", file=sys.stderr)

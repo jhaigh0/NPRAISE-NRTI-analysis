@@ -618,13 +618,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     energy.add_argument(
         "--calibrate",
         action="store_true",
-        help="Find each run's energy scale and time offset from its own dips "
+        help="Find each run's energy scale from its own dips "
         "(energy_calibration) and move it to the true energy axis before classifying.",
     )
     parser.add_argument(
-        "--no-time-offset",
+        "--time-offset",
         action="store_true",
-        help="With --calibrate, fit the energy scale alone, with no time offset.",
+        help="With --calibrate, fit a time offset with the energy scale.",
     )
     energy.add_argument(
         "--flight-path",
@@ -694,7 +694,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     path,
                     templates,
                     used_flight_path=used,
-                    fit_time_offset=not args.no_time_offset,
+                    fit_time_offset=args.time_offset,
                 )
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not calibrate {path}: {exc}", file=sys.stderr)

@@ -80,7 +80,8 @@ $$
 {meth}`~nrti_analysis.NRTIAnalysis.calibrate_energy` finds $s$ by sliding
 each section's spectrum along the energy axis and fitting it with the ENDF
 transmission of each candidate element at every trial scale; the dips line
-up best at the true one. See
+up best at the true one. It can also fit a time offset in the recorded
+times, which moves the fast neutrons' dips most. See
 [Energy calibration and candidates](methods/calibration.md).
 
 ## The CNN

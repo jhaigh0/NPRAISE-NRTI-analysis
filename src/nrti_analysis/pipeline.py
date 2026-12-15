@@ -163,7 +163,7 @@ class NRTIAnalysis:
     **Energy axis** (the CNN and the templates use the true ENDF energies)
 
     Attributes:
-        calibrate: Find the run's true flight path and time offset from
+        calibrate: Find the run's true flight path (and time offset) from
             where its dips fall, and move the spectra to the true energy
             axis.
         fit_time_offset: Whether ``calibrate`` fits a time offset with the
@@ -261,7 +261,7 @@ class NRTIAnalysis:
 
     # energy axis
     calibrate: bool = False
-    fit_time_offset: bool = True
+    fit_time_offset: bool = False
     flight_path: float | None = None
     used_flight_path: float | None = None
     flight_path_range: tuple[float, float] | None = None
@@ -444,7 +444,7 @@ class NRTIAnalysis:
         )
 
     def calibrate_energy(self, result: AnalysisResult) -> AnalysisResult:
-        """Find the run's true flight path and time offset from where its dips fall.
+        """Find the run's true flight path (and time offset) from where its dips fall.
 
         The CNN's and the fit's answers depend on the energy axis, so the
         returned result has none: run :meth:`classify_cnn` or

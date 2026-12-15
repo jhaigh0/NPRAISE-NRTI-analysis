@@ -621,9 +621,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Use the energy axis as recorded (ignored with --flight-path).",
     )
     parser.add_argument(
-        "--no-time-offset",
+        "--time-offset",
         action="store_true",
-        help="Calibrate the energy scale alone, with no time offset.",
+        help="Fit a time offset with the energy scale.",
     )
     parser.add_argument(
         "--used-flight-path",
@@ -671,7 +671,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         scales=trial_scales(used),
                         used_flight_path=used,
                         skip=np.asarray(data["open_beam"], dtype=bool),
-                        fit_time_offset=not args.no_time_offset,
+                        fit_time_offset=args.time_offset,
                     )
                 scale, offset = estimate.scale, estimate.time_offset
             records = search_sections(
