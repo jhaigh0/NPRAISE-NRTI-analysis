@@ -8,7 +8,6 @@ import numpy as np
 
 from nrti_analysis.analysis.energy_calibration import (
     DEFAULT_SCALES,
-    DEFAULT_TIME_OFFSETS,
     DEFAULT_USED_FLIGHT_PATH,
     describe_calibration,
     element_templates,
@@ -179,11 +178,41 @@ class TimeOffsetTests(unittest.TestCase):
                     error,
                     MEV,
                     templates,
-                    time_offsets=DEFAULT_TIME_OFFSETS,
+                    fit_time_offset=True,
                 )
                 self.assertAlmostEqual(estimate.scale, scale, delta=0.001)
                 self.assertAlmostEqual(estimate.time_offset, offset, delta=0.15e-6)
                 self.assertGreater(estimate.time_offset_error, 0.0)
+
+    def test_a_dip_the_templates_fit_poorly_does_not_move_the_offset(self):
+        # the deepest dip is twice as wide as the template's
+        scale, offset = 1.005, 1.0e-6
+        moved = recorded_energies(
+            self.POSITIONS, scale, offset, DEFAULT_USED_FLIGHT_PATH
+        )
+        rng = np.random.default_rng(3)
+        spectrum = 0.8 * _dips_mev(moved[:1], depth=6.0, width=0.008) * _dips_mev(
+            moved[1:]
+        ) + rng.normal(0.0, 0.002, MEV.size)
+        error = np.full(MEV.size, 0.002)
+        templates = {"A": _dips_mev(self.POSITIONS)}
+        estimate = estimate_scale(
+            np.clip(spectrum, 1e-4, None), error, MEV, templates, fit_time_offset=True
+        )
+        self.assertAlmostEqual(estimate.time_offset, offset, delta=0.2e-6)
+
+    def test_dips_in_a_narrow_range_leave_the_offset_at_zero(self):
+        positions = np.array([4.9e3, 6.0e3])
+        moved = recorded_energies(positions, 1.01, 1.0e-6, DEFAULT_USED_FLIGHT_PATH)
+        spectrum = np.clip(0.8 * _dips_mev(moved), 1e-4, None)
+        estimate = estimate_scale(
+            spectrum,
+            np.full(MEV.size, 0.002),
+            MEV,
+            {"A": _dips_mev(positions)},
+            fit_time_offset=True,
+        )
+        self.assertEqual(estimate.time_offset, 0.0)
 
     def test_without_offsets_only_the_scale_is_fitted(self):
         templates = {"A": _dips_mev(self.POSITIONS)}

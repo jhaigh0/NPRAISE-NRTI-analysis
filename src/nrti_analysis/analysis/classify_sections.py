@@ -60,7 +60,6 @@ from nrti_analysis.analysis.element_search import (
     search_sections,
 )
 from nrti_analysis.analysis.energy_calibration import (
-    DEFAULT_TIME_OFFSETS,
     GridTemplates,
     describe_calibration,
     instrument_name_of,
@@ -695,7 +694,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     path,
                     templates,
                     used_flight_path=used,
-                    time_offsets=None if args.no_time_offset else DEFAULT_TIME_OFFSETS,
+                    fit_time_offset=not args.no_time_offset,
                 )
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not calibrate {path}: {exc}", file=sys.stderr)

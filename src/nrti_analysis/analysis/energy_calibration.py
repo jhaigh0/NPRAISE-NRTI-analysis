@@ -27,13 +27,14 @@ recorded at
 so the offset moves the fast neutrons' dips the most: by
 :math:`2\delta v / L` relative to the slow ones.
 
-The scale and the offset are found by moving each section's spectrum
-along the energy axis and fitting it, at each trial, with the ENDF
-transmission of each candidate element (plus a level and a slope in
-:math:`\ln E`). The dips line up best at the true scale and offset. The
-sections share one energy axis, so their chi-squared profiles are summed,
-and each section uses whichever candidate fits it best, so the elements
-need not be known.
+The scale is found by moving each section's spectrum along the energy
+axis and fitting it, at each trial scale, with the ENDF transmission of
+each candidate element (plus a level and a slope in :math:`\ln E`). The
+dips line up best at the true scale. The sections share one energy axis,
+so their chi-squared profiles are summed, and each section uses whichever
+candidate fits it best, so the elements need not be known. The offset is
+found from the scales at which the dips of separate energy bands line up
+best, which grow with the neutron speed as the offset makes them.
 
 From the command line, the calibration is part of ``nrti-classify
 --calibrate``.
@@ -45,9 +46,11 @@ import argparse
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
+from scipy.optimize import least_squares
 
 from nrti_analysis.analysis.candidates import candidates_for
 from nrti_analysis.instrument import Instrument, get_instrument
@@ -60,9 +63,13 @@ DEFAULT_USED_FLIGHT_PATH = get_instrument().flight_path
 # 6 % is a flight path wrong by 3 %, about 70 cm on a 23 m beamline.
 DEFAULT_SCALES = np.linspace(0.94, 1.06, 241)
 
-# The trial time offsets, in seconds: up to 3 us either way, three time
-# bins, in steps of 0.5 us. The best is refined in steps of 0.1 us.
-DEFAULT_TIME_OFFSETS = np.linspace(-3.0e-6, 3.0e-6, 13)
+# The time offset is measured from the scales of this many bands of each
+# spectrum, about equal in ln E, whose dips improve its fit on the smooth
+# part alone by MIN_BAND_DEPTH in chi-squared. It is kept within
+# MAX_TIME_OFFSET (seconds) either way.
+DEFAULT_BANDS = 6
+MIN_BAND_DEPTH = 25.0
+MAX_TIME_OFFSET = 3.0e-6
 
 # E [meV] = _HALF_MASS * v^2 [m/s]: half the neutron mass, over 1 meV
 _HALF_MASS = 0.5 * 1.67492750056e-27 / 1.602176634e-22
@@ -108,16 +115,16 @@ class ScaleEstimate:
         flight_path: The true flight path that gives this scale, in
             metres.
         sections: Each section used, with its own best scale (at the run's
-            offset), its own best offset when the offset is fitted, and the
-            candidate that fits it best.
+            offset), the candidate that fits it best, and, when the offset
+            is fitted, the energy (eV) and scale of each band that has
+            dips.
         scales: The trial scales.
         profile: The summed chi-squared at each trial scale, at the best
             time offset.
         time_offset: The true time of flight minus the one the energies
             were converted with, in seconds.
-        time_offset_error: Its one-sigma uncertainty, found like that of
-            the scale from the sections' own offsets on the coarse grid (0
-            when the offset was not fitted).
+        time_offset_error: Its one-sigma uncertainty, from the fit to the
+            bands' scales (0 when the offset was not fitted).
     """
 
     scale: float
@@ -308,6 +315,11 @@ class _Fitter:
 
     def __call__(self, scale: float, time_offset: float = 0.0) -> tuple[float, str]:
         """The best chi-squared on one trial axis, and its template."""
+        chi, name, _ = self.fit(scale, time_offset)
+        return chi, name
+
+    def fit(self, scale: float, time_offset: float = 0.0) -> tuple[float, str, float]:
+        """As calling it, and the chi-squared of the smooth part alone."""
         target = _log_recorded(self.centres, scale, time_offset, self.used)
         t = np.interp(target, self.log_e, self.spectrum, left=np.nan, right=np.nan)
         e = np.interp(target, self.log_e, self.error, left=np.nan, right=np.nan)
@@ -343,11 +355,7 @@ class _Fitter:
         chi = float(y @ y) - np.einsum("ij,ij->i", solution, rhs)
         chi = np.where(solution[:, 2] < 0, floor, np.maximum(chi, 0.0))
         j = int(np.argmin(chi))
-        return float(chi[j]), self.names[j]
-
-    def grid(self, scales: np.ndarray, offsets: np.ndarray) -> np.ndarray:
-        """The best chi-squared at each (offset, scale), shape (offsets, scales)."""
-        return np.array([[self(s, o)[0] for s in scales] for o in offsets])
+        return float(chi[j]), self.names[j], floor
 
 
 def _inside(
@@ -437,11 +445,112 @@ def _minimum(
     return float(scales[i]), float("nan")
 
 
-def _around(values: np.ndarray, centre: float, half_width: float, n: int) -> np.ndarray:
-    """``n`` values spanning ``centre`` ± ``half_width``, kept within ``values``."""
-    low = max(centre - half_width, float(np.min(values)))
-    high = min(centre + half_width, float(np.max(values)))
-    return np.linspace(low, high, n)
+def _local_scales(
+    spectrum: np.ndarray,
+    error: np.ndarray,
+    centres: np.ndarray,
+    templates: Mapping[str, np.ndarray],
+    scales: np.ndarray,
+    inside: np.ndarray,
+    used_flight_path: float,
+    n_bands: int,
+    shape: np.ndarray,
+) -> list[tuple[float, float, float]]:
+    """The scale at which the dips of each energy band of a spectrum line up best.
+
+    The usable bins are split into ``n_bands`` bands of about equal width in
+    ln E, and each band is fitted on its own, with its own smooth part and
+    best template of ``templates``. So that no dip is cut in two, each edge
+    between bands is moved to where ``shape`` lets most through, within
+    half a band of its place.
+
+    Args:
+        spectrum: The recorded transmission.
+        error: Its uncertainty.
+        centres: The bin centres, in meV.
+        templates: The templates of the element that fits the whole
+            spectrum best, at several thicknesses.
+        scales: The trial scales.
+        inside: The bins that may be used.
+        used_flight_path: The flight path the energies were converted with.
+        n_bands: The number of bands.
+        shape: The template that fits the whole spectrum best.
+
+    Returns:
+        For each band whose dips are deep enough: the energy of its dips (in
+        meV, weighted by the best template's optical depth), its scale and
+        the scale's error.
+    """
+    log_e = np.log(centres)
+    usable = np.flatnonzero(inside)
+    if usable.size < 10:
+        return []
+    edges = np.linspace(log_e[usable[0]], log_e[usable[-1]], n_bands + 1)
+    half = 0.5 * (edges[1] - edges[0])
+    for k in range(1, n_bands):
+        near = usable[np.abs(log_e[usable] - edges[k]) <= half]
+        if near.size:
+            edges[k] = log_e[near[int(np.argmax(shape[near]))]]
+    found = []
+    for low, high in pairwise(edges):
+        band = inside & (log_e >= low) & (log_e <= high)
+        if low > log_e[usable[0]]:
+            band &= log_e > low  # the edge bin belongs to the band below
+        if band.sum() < 10:
+            continue
+        fit = _Fitter(spectrum, error, centres, templates, band, used_flight_path)
+        try:
+            results = [fit(s) for s in scales]
+        except ValueError:
+            continue
+        profile = np.array([r[0] for r in results])
+        best = int(np.argmin(profile))
+        chi, name, smooth = fit.fit(scales[best])
+        if smooth - chi < MIN_BAND_DEPTH:
+            continue  # no dips of its own
+        scale, scale_error = _minimum(scales, profile - profile.min(), band.sum())
+        if not np.isfinite(scale_error):
+            continue  # the best scale is at the edge of the search
+        depth = -np.log(np.clip(np.asarray(templates[name])[band], 1e-6, None))
+        depth = depth - depth.min()
+        if depth.sum() <= 0.0:
+            continue
+        energy = float(np.exp(np.sum(depth * log_e[band]) / depth.sum()))
+        found.append((energy, scale, max(scale_error, scales[1] - scales[0])))
+    return found
+
+
+def _fit_offset(
+    local: Sequence[tuple[float, float, float]], used_flight_path: float
+) -> tuple[float, float] | None:
+    r"""The time offset that best explains how the local scales vary with energy.
+
+    Fits :math:`s(E) = s_0 / (1 - \delta v / L)^2` to the local scales.
+
+    Returns:
+        The offset and its error, in seconds (the error inflated by the
+        reduced chi-squared), or None when the dips span less than a factor
+        of two in energy.
+    """
+    if len(local) < 2:
+        return None
+    energies, found, errors = (np.array(column) for column in zip(*local))
+    if energies.max() < 2.0 * energies.min():
+        return None
+    speeds = np.sqrt(energies / _HALF_MASS) * 1.0e-6  # m/us
+
+    def residuals(p):
+        scale, offset = p  # offset in us
+        length = used_flight_path / np.sqrt(scale)
+        return (scale / (1.0 - offset * speeds / length) ** 2 - found) / errors
+
+    fit = least_squares(residuals, [float(np.median(found)), 0.0])
+    covariance = np.linalg.pinv(fit.jac.T @ fit.jac)
+    dof = len(found) - 2
+    inflation = max(1.0, 2.0 * fit.cost / dof) if dof > 0 else 1.0
+    return float(fit.x[1]) * 1.0e-6, float(
+        np.sqrt(covariance[1, 1] * inflation)
+    ) * 1.0e-6
 
 
 def estimate_scale(
@@ -453,7 +562,8 @@ def estimate_scale(
     scales: np.ndarray = DEFAULT_SCALES,
     used_flight_path: float = DEFAULT_USED_FLIGHT_PATH,
     skip: Sequence[bool] | None = None,
-    time_offsets: np.ndarray | None = None,
+    fit_time_offset: bool = False,
+    n_bands: int = DEFAULT_BANDS,
 ) -> ScaleEstimate:
     """The energy scale and time offset shared by the sections of a run.
 
@@ -462,11 +572,16 @@ def estimate_scale(
     beam, or an element that is not a candidate) is nearly flat and
     hardly moves the sum.
 
-    With ``time_offsets``, the scale and the offset are searched together:
-    first on a coarse grid (every fourth scale, each offset), then on a
-    finer one around its best point (steps of a quarter of the scales'
-    and a fifth of the offsets'). The scale is then found at the best
-    offset as without one, on every trial scale.
+    With ``fit_time_offset``, the element that fits each section best is
+    found first, from its whole spectrum. Its spectrum is then split into
+    ``n_bands`` bands about equal in ln E, and the scale at which each
+    band's dips line up best with that element's templates is found on
+    its own. An offset makes these local scales grow with the neutron
+    speed, so the offset is fitted to them (:func:`recorded_energies`);
+    each band is fitted on its own, so a poor fit of one dip moves only its
+    own band's scale. The offset is left at 0 when the dips span less than
+    a factor of two in energy. The scale is then found at that offset, from
+    the whole spectra.
 
     Args:
         spectra: The sections' transmissions, one per row.
@@ -476,9 +591,8 @@ def estimate_scale(
         scales: The trial scales, evenly spaced.
         used_flight_path: The flight path the run was converted with.
         skip: Sections to leave out, e.g. the open beam.
-        time_offsets: The trial time offsets, in seconds, evenly spaced
-            (e.g. :data:`DEFAULT_TIME_OFFSETS`), or None to fit the scale
-            alone.
+        fit_time_offset: Whether to fit a time offset too.
+        n_bands: The number of bands the offset is measured in.
 
     Returns:
         The estimate.
@@ -492,54 +606,59 @@ def estimate_scale(
     skip = (
         np.zeros(len(spectra), dtype=bool) if skip is None else np.asarray(skip, bool)
     )
-    offsets = (
-        np.zeros(1) if time_offsets is None else np.asarray(time_offsets, dtype=float)
+    bound = (
+        np.array([-MAX_TIME_OFFSET, MAX_TIME_OFFSET])
+        if fit_time_offset
+        else np.zeros(1)
     )
-    inside = _inside(centres, scales, offsets, used_flight_path)
+    inside = _inside(centres, scales, bound, used_flight_path)
     used = [i for i in range(len(spectra)) if not skip[i]]
     if not used:
         raise ValueError("There is no section to fit.")
-    fits = {
-        i: _Fitter(spectra[i], errors[i], centres, templates, inside, used_flight_path)
-        for i in used
-    }
     counts = {i: float(np.isfinite(spectra[i]).sum()) for i in used}
     dof = sum(counts.values())
 
     offset, offset_error = 0.0, 0.0
-    own_offsets = {}
-    if offsets.size > 1:
-
-        def grids(trial_scales, trial_offsets):
-            return {i: fit.grid(trial_scales, trial_offsets) for i, fit in fits.items()}
-
-        def summed(found):
-            total = sum(grid - grid.max() for grid in found.values())
-            return total - total.min()
-
-        coarse_scales = scales[::4]
-        found = grids(coarse_scales, offsets)
-        for i, grid in found.items():
-            a, b = np.unravel_index(int(np.argmin(grid)), grid.shape)
-            own_offsets[i] = _minimum(offsets, grid[:, b] - grid.min(), counts[i])[0]
-        coarse = summed(found)
-        a, b = np.unravel_index(int(np.argmin(coarse)), coarse.shape)
-        scale_step = 4 * (scales[1] - scales[0])
-        offset_step = offsets[1] - offsets[0]
-        fine_scales = _around(scales, coarse_scales[b], scale_step, 9)
-        fine_offsets = _around(offsets, offsets[a], offset_step, 11)
-        fine = summed(grids(fine_scales, fine_offsets))
-        a, b = np.unravel_index(int(np.argmin(fine)), fine.shape)
-        offset, offset_error = _minimum(fine_offsets, fine[:, b], dof)
-        if len(own_offsets) > 1:
-            offset_error = max(
-                offset_error, float(np.std(list(own_offsets.values()), ddof=1))
+    local = {}
+    if fit_time_offset:
+        for i in used:
+            fit = _Fitter(
+                spectra[i], errors[i], centres, templates, inside, used_flight_path
             )
+            found = [fit(s) for s in scales]
+            k = int(np.argmin([f[0] for f in found]))
+            best = found[k][1]
+            element = best.split("@")[0]
+            own = {
+                n: t
+                for n, t in templates.items()
+                if n == best or n.split("@")[0] == element and "@" in n
+            }
+            local[i] = _local_scales(
+                spectra[i],
+                errors[i],
+                centres,
+                own,
+                scales,
+                inside,
+                used_flight_path,
+                n_bands,
+                np.asarray(templates[best], dtype=float),
+            )
+        found = _fit_offset(
+            [point for points in local.values() for point in points], used_flight_path
+        )
+        if found is not None:
+            offset = float(np.clip(found[0], -MAX_TIME_OFFSET, MAX_TIME_OFFSET))
+            offset_error = found[1]
 
     total = np.zeros(scales.size)
     sections = []
     for i in used:
-        found = [fits[i](s, offset) for s in scales]
+        fit = _Fitter(
+            spectra[i], errors[i], centres, templates, inside, used_flight_path
+        )
+        found = [fit(s, offset) for s in scales]
         profile = np.array([f[0] for f in found])
         total += profile - profile.max()
         own, own_error = _minimum(scales, profile, counts[i])
@@ -553,8 +672,11 @@ def estimate_scale(
                 "depth": round(float(profile.max() - profile.min()), 1),
             }
         )
-        if i in own_offsets:
-            sections[-1]["time_offset"] = round(own_offsets[i], 9)
+        if i in local:
+            # (energy of its dips in eV, scale) of each band
+            sections[-1]["local_scales"] = [
+                (round(e / 1000.0, 3), round(s, 5)) for e, s, _ in local[i]
+            ]
     scale, error = _minimum(scales, total - total.min(), dof)
     # The counts make the statistical error tiny; the sections of one run
     # disagree by more than that, so their scatter is the honest error.
@@ -712,7 +834,7 @@ def segmentation_scale(
     *,
     flight_path_range: tuple[float, float] | None = None,
     used_flight_path: float = DEFAULT_USED_FLIGHT_PATH,
-    time_offsets: np.ndarray | None = DEFAULT_TIME_OFFSETS,
+    fit_time_offset: bool = True,
 ) -> ScaleEstimate:
     """The energy scale and time offset of a segmentation's run, from its sections' dips.
 
@@ -724,8 +846,7 @@ def segmentation_scale(
         flight_path_range: The plausible true flight paths, in metres. By
             default the scales of :data:`DEFAULT_SCALES` are tried.
         used_flight_path: The flight path the run was converted with.
-        time_offsets: The trial time offsets, in seconds, or None to fit
-            the scale alone.
+        fit_time_offset: Whether to fit a time offset too.
 
     Returns:
         The estimate. The open-beam sections are left out.
@@ -749,7 +870,7 @@ def segmentation_scale(
         scales=trial_scales(used_flight_path, flight_path_range),
         used_flight_path=used_flight_path,
         skip=np.asarray(data["open_beam"], dtype=bool),
-        time_offsets=time_offsets,
+        fit_time_offset=fit_time_offset,
     )
 
 
@@ -814,7 +935,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 scales=scales,
                 used_flight_path=used,
                 skip=open_beam,
-                time_offsets=None if args.no_time_offset else DEFAULT_TIME_OFFSETS,
+                fit_time_offset=not args.no_time_offset,
             )
         except ValueError as exc:
             print(f"Error: {path}: {exc}", file=sys.stderr)

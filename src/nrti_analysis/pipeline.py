@@ -79,7 +79,6 @@ from nrti_analysis.analysis.element_search import (
     search_sections,
 )
 from nrti_analysis.analysis.energy_calibration import (
-    DEFAULT_TIME_OFFSETS,
     ScaleEstimate,
     candidate_templates,
     describe_calibration,
@@ -466,7 +465,7 @@ class NRTIAnalysis:
             templates,
             flight_path_range=self.flight_path_range,
             used_flight_path=used,
-            time_offsets=DEFAULT_TIME_OFFSETS if self.fit_time_offset else None,
+            fit_time_offset=self.fit_time_offset,
         )
         return replace(
             result,

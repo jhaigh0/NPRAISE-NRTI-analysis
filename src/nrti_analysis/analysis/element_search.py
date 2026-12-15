@@ -70,7 +70,6 @@ import numpy as np
 from scipy.optimize import minimize_scalar
 
 from nrti_analysis.analysis.energy_calibration import (
-    DEFAULT_TIME_OFFSETS,
     GridTemplates,
     describe_calibration,
     estimate_scale,
@@ -672,9 +671,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         scales=trial_scales(used),
                         used_flight_path=used,
                         skip=np.asarray(data["open_beam"], dtype=bool),
-                        time_offsets=None
-                        if args.no_time_offset
-                        else DEFAULT_TIME_OFFSETS,
+                        fit_time_offset=not args.no_time_offset,
                     )
                 scale, offset = estimate.scale, estimate.time_offset
             records = search_sections(
