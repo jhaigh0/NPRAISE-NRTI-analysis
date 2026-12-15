@@ -3,6 +3,7 @@
 import struct
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +11,8 @@ import numpy as np
 from nrti_analysis.analysis.segmentation import _load_counts
 from nrti_analysis.instrument import LUMACAM, get_instrument
 from nrti_analysis.loading.lumacam import (
+    MAX_ENERGY,
+    default_grid,
     energy_grid,
     frame_energies,
     is_lumacam_run,
@@ -103,15 +106,29 @@ class EnergyTests(unittest.TestCase):
         self.assertAlmostEqual(centre, 4.906, delta=0.01)
 
     def test_edges_before_time_zero_have_no_energy(self):
-        edges = frame_energies(10, LUMACAM)
-        self.assertTrue(np.isnan(edges[0]))
-        self.assertTrue(np.all(np.diff(edges[1:]) < 0))
+        early = replace(LUMACAM, time_offset=-1.0e-6)
+        edges = frame_energies(10, early)
+        self.assertTrue(np.all(np.isnan(edges[:2])))
+        self.assertTrue(np.all(np.diff(edges[2:]) < 0))
 
-    def test_the_default_grid_is_the_ngem_grid(self):
-        edges = energy_grid()
+    def test_the_time_offset_moves_the_frames(self):
+        late = replace(LUMACAM, time_offset=LUMACAM.time_offset + 1.0e-6)
+        # one frame later is the same as one more microsecond of offset
+        np.testing.assert_allclose(
+            frame_energies(10, late), frame_energies(11, LUMACAM)[1:]
+        )
+
+    def test_a_grid_of_1_to_500_ev_is_the_ngem_grid(self):
+        edges = energy_grid((1.0, 500.0))
         self.assertEqual(edges.size, 1247)
         self.assertEqual(edges[0], 1000.0)
         self.assertEqual(edges[-1], 500000.0)
+        np.testing.assert_allclose(edges[1:-1] / edges[:-2], 1.005)
+
+    def test_the_default_grid_spans_the_frames_up_to_the_top(self):
+        edges = default_grid(2000, LUMACAM)
+        self.assertAlmostEqual(edges[0], 1000.0 * frame_energies(2000, LUMACAM)[-1])
+        self.assertEqual(edges[-1], 1000.0 * MAX_ENERGY)
         np.testing.assert_allclose(edges[1:-1] / edges[:-2], 1.005)
 
     def test_a_wide_last_bin_is_kept_as_its_own(self):
@@ -138,16 +155,15 @@ class LoadTests(unittest.TestCase):
             self.assertTrue(is_lumacam_run(path))
             self.assertTrue(is_lumacam_run(path / "final" / "image"))
             run = load_lumacam(path)
-        self.assertEqual(run.counts.shape, (4, 3, 1246))
+        bins = default_grid(2000, LUMACAM).size - 1
+        self.assertEqual(run.counts.shape, (4, 3, bins))
         self.assertEqual(run.shape, (4, 3))
         self.assertEqual(run.frames, 100)
         self.assertIs(run.geometry.instrument, LUMACAM)
         self.assertAlmostEqual(run.geometry.flight_path, LUMACAM.flight_path)
-        # every count of a frame wholly inside 1-500 eV is kept
+        # every count of a frame wholly below the top of the grid is kept
         edges = frame_energies(2000, LUMACAM)
-        inside = (np.fmin(edges[:-1], edges[1:]) >= 1.0) & (
-            np.fmax(edges[:-1], edges[1:]) <= 500.0
-        )
+        inside = np.fmax(edges[:-1], edges[1:]) <= MAX_ENERGY
         self.assertGreaterEqual(run.counts.sum(), stack[:, :, inside].sum() - 1e-3)
         self.assertLessEqual(run.counts.sum(), stack.sum())
 
@@ -156,7 +172,7 @@ class LoadTests(unittest.TestCase):
             path = make_run(Path(folder) / "1", np.ones((2, 2, 2000), dtype=np.uint32))
             self.assertFalse(is_lumacam_run(Path(folder)))
             run = _load_counts(path, None)
-        self.assertEqual(run.counts.shape, (2, 2, 1246))
+        self.assertEqual(run.counts.shape, (2, 2, default_grid(2000, LUMACAM).size - 1))
         self.assertIs(run.geometry.instrument, LUMACAM)
 
 
@@ -165,7 +181,7 @@ class PresetTests(unittest.TestCase):
         self.assertIs(get_instrument("lumacam"), LUMACAM)
         self.assertTrue(LUMACAM.flux.exists())
         with np.load(LUMACAM.flux) as data:
-            np.testing.assert_allclose(data["x_bins"], energy_grid())
+            np.testing.assert_allclose(data["x_bins"], default_grid(2000, LUMACAM))
             self.assertTrue(np.all(data["counts"] > 0))
 
 

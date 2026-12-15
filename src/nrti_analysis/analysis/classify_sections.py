@@ -299,6 +299,25 @@ def section_records(source: str | Path | Mapping[str, np.ndarray]) -> list[dict]
     return records
 
 
+def _resamplable(edges: np.ndarray | None, trained: np.ndarray | None) -> bool:
+    """Whether spectra on ``edges`` can be interpolated onto a network's bins.
+
+    They can when the bins differ but have the same width in ln E (within
+    2 %), and they cover the network's range.
+    """
+    if edges is None or trained is None:
+        return False
+    if edges.shape == trained.shape and np.allclose(edges, trained, rtol=1.0e-6):
+        return False
+    step = np.median(np.diff(np.log(edges)))
+    trained_step = np.median(np.diff(np.log(trained)))
+    return bool(
+        abs(step / trained_step - 1.0) < 0.02
+        and edges[0] <= trained[0] * (1.0 + 1.0e-6)
+        and edges[-1] >= trained[-1] * (1.0 - 1.0e-6)
+    )
+
+
 def classify_sections(
     path: str | Path | Mapping[str, np.ndarray],
     model,
@@ -316,6 +335,9 @@ def classify_sections(
     wrong flight path or times must be moved to the true energy axis
     first, by ``energy_scale`` and ``time_offset`` (see
     :mod:`nrti_analysis.analysis.energy_calibration`).
+
+    A run binned with the network's step over a wider range than it was
+    trained on is interpolated onto the network's bins.
 
     With ``layers``, a section that is another section with something on
     top (:func:`find_layers`) also has the layer on its own classified,
@@ -356,20 +378,25 @@ def classify_sections(
     errors = None if errors is None else np.asarray(errors, dtype=float)
     edges = data.get("x_bins")
     edges = None if edges is None else np.asarray(edges, dtype=float)
-    problem = binning_error(model, edges, spectra.shape[1])
-    if problem is not None:
-        raise ValueError(problem)
+    trained = getattr(model, "x_bins", None)
+    at = None
+    if _resamplable(edges, trained):
+        at = np.sqrt(trained[1:] * trained[:-1])
+    else:
+        problem = binning_error(model, edges, spectra.shape[1])
+        if problem is not None:
+            raise ValueError(problem)
 
-    if energy_scale != 1.0 or time_offset != 0.0:
+    if at is not None or energy_scale != 1.0 or time_offset != 0.0:
         if edges is None:
             raise ValueError(
                 "The file has no x_bins, so its energy axis cannot be rescaled."
             )
         centres = np.sqrt(edges[1:] * edges[:-1])
         used = used_flight_path_of(data)
-        spectra = rescale(spectra, centres, energy_scale, time_offset, used)
+        spectra = rescale(spectra, centres, energy_scale, time_offset, used, at)
         if errors is not None:
-            errors = rescale(errors, centres, energy_scale, time_offset, used)
+            errors = rescale(errors, centres, energy_scale, time_offset, used, at)
 
     records = section_records(data)
     if threshold is None:

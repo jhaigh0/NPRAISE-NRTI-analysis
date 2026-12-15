@@ -5,14 +5,15 @@ one image of counts per time-of-flight frame, and ``log.txt``, the log of
 the event reconstruction, whose last line gives the number of beam pulses
 recorded ("External Triggers"). The frames are converted to energy with the
 instrument's frame width, time offset and flight path, and their counts are
-shared out over a fixed log grid of energy bins in proportion to the overlap,
-as Mantid's ``Rebin`` does for the nGEM runs. The default grid is the one the
-nGEM runs are put on, so the two can be compared and share networks.
+shared out over a log grid of energy bins in proportion to the overlap, as
+Mantid's ``Rebin`` does for the nGEM runs. The default grid has the nGEM
+runs' step and runs from the lowest energy the frames reach to
+:data:`MAX_ENERGY`.
 
 Example::
 
     run = load_lumacam("example-data/LumaCam/27376")
-    run.counts.shape  # (257, 257, 1246)
+    run.counts.shape  # (257, 257, bins)
 """
 
 from __future__ import annotations
@@ -26,8 +27,9 @@ from scipy import sparse
 from nrti_analysis.instrument import Instrument, get_instrument
 
 __all__ = [
-    "ENERGY_RANGE",
     "LOG_STEP",
+    "MAX_ENERGY",
+    "default_grid",
     "energy_grid",
     "frame_energies",
     "is_lumacam_run",
@@ -37,8 +39,8 @@ __all__ = [
     "rebin_frames",
 ]
 
-#: The energy range of the default grid, in eV.
-ENERGY_RANGE = (1.0, 500.0)
+#: The top of the default grid, in eV.
+MAX_ENERGY = 1100.0
 
 #: The width of a bin of the default grid, as a fraction of its energy.
 LOG_STEP = 0.005
@@ -191,13 +193,17 @@ def frame_energies(
 
 
 def energy_grid(
-    energy_range: tuple[float, float] = ENERGY_RANGE, log_step: float = LOG_STEP
+    energy_range: tuple[float, float], log_step: float = LOG_STEP
 ) -> np.ndarray:
     """Bin edges in meV, each ``1 + log_step`` times the last, as Mantid makes them.
 
     The last bin ends at the top of the range. As in Mantid's ``Rebin``, a
     last bin less than a quarter of a step wide is merged into the one
     before it.
+
+    Args:
+        energy_range: The lowest and highest edges, in eV.
+        log_step: The width of a bin, as a fraction of its energy.
     """
     low, high = 1000.0 * energy_range[0], 1000.0 * energy_range[1]
     n = int(np.floor(np.log(high / low) / np.log1p(log_step)))
@@ -208,6 +214,23 @@ def energy_grid(
     else:
         edges = np.append(edges, high)
     return edges
+
+
+def default_grid(
+    n_frames: int, instrument: Instrument, flight_path: float | None = None
+) -> np.ndarray:
+    """The default bin edges of a run, in meV.
+
+    The grid starts at the end of the last frame, so that every bin is
+    covered by frames, and stops at :data:`MAX_ENERGY`.
+
+    Args:
+        n_frames: The number of frames.
+        instrument: The instrument, for its frame width and time offset.
+        flight_path: The flight path in metres; the instrument's by default.
+    """
+    lowest = float(frame_energies(n_frames, instrument, flight_path)[-1])
+    return energy_grid((lowest, MAX_ENERGY))
 
 
 def rebin_frames(frame_edges: np.ndarray, x_bins: np.ndarray) -> sparse.csr_matrix:
@@ -256,7 +279,7 @@ def load_lumacam(
         path: The run's directory, or its image file.
         instrument: The instrument, for the frame timing and geometry.
         flight_path: The flight path in metres, if not the instrument's.
-        x_bins: The energy bin edges in meV; by default :func:`energy_grid`.
+        x_bins: The energy bin edges in meV; by default :func:`default_grid`.
 
     Returns:
         A :class:`~nrti_analysis.analysis.segmentation.LoadedRun`: counts
@@ -269,9 +292,11 @@ def load_lumacam(
     path = Path(path)
     instrument = get_instrument(instrument)
     length = instrument.flight_path if flight_path is None else float(flight_path)
-    x_bins = energy_grid() if x_bins is None else np.asarray(x_bins, dtype=float)
     stack = read_tiff_stack(_image_path(path))
     rows, cols, n_frames = stack.shape
+    if x_bins is None:
+        x_bins = default_grid(n_frames, instrument, length)
+    x_bins = np.asarray(x_bins, dtype=float)
     shares = rebin_frames(frame_energies(n_frames, instrument, length), x_bins)
     counts = stack.reshape(rows * cols, n_frames).astype(np.float32) @ shares
     counts = np.asarray(counts, dtype=np.float32).reshape(rows, cols, -1)

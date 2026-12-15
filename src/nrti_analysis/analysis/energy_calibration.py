@@ -187,6 +187,7 @@ def rescale(
     scale: float,
     time_offset: float = 0.0,
     used_flight_path: float = DEFAULT_USED_FLIGHT_PATH,
+    at: np.ndarray | None = None,
 ) -> np.ndarray:
     r"""Move spectra recorded on a wrong energy axis to the true one.
 
@@ -205,14 +206,17 @@ def rescale(
             were converted with, in seconds.
         used_flight_path: The flight path the energies were converted
             with, in metres. Only needed with a time offset.
+        at: The true energies to give the spectra at, in meV; by default
+            ``centres``.
 
     Returns:
-        The spectra on the true energy axis, the same shape.
+        The spectra on the true energy axis: a value for each of ``at``.
     """
     spectra = np.asarray(spectra, dtype=float)
     centres = np.asarray(centres, dtype=float)
     log_centres = np.log(centres)
-    target = _log_recorded(centres, scale, time_offset, used_flight_path)
+    at = centres if at is None else np.asarray(at, dtype=float)
+    target = _log_recorded(at, scale, time_offset, used_flight_path)
     flat = np.atleast_2d(spectra)
     result = np.vstack(
         [np.interp(target, log_centres, row, left=np.nan, right=np.nan) for row in flat]

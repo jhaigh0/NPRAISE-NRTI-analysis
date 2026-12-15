@@ -632,6 +632,40 @@ class BinningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "64 bins"):
                 classify_sections(path, self.model, self.classes)
 
+    def _classify_on(self, model, edges):
+        """The CNN's probabilities for a smooth spectrum binned on ``edges``."""
+        from nrti_analysis.analysis.classify_sections import classify_sections
+
+        log_e = 0.5 * np.log(edges[1:] * edges[:-1])
+        spectrum = 0.8 + 0.1 * np.sin(2.0 * log_e)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "regions.npz"
+            np.savez(
+                path,
+                spectra_samples=spectrum[None, :],
+                open_beam=np.array([False]),
+                region_pixels=np.array([10]),
+                x_bins=edges,
+            )
+            records = classify_sections(path, model, self.classes, layers=False)
+        return records[0]["cnn"]["probabilities"]
+
+    def test_a_wider_run_of_the_same_step_is_cut_to_the_networks_bins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            loaded = self._saved(tmp, x_bins=self.edges)
+        step = np.log(self.edges[1] / self.edges[0])
+        wide = self.edges[0] * np.exp(step * np.arange(-10, 75))
+        narrow = self._classify_on(loaded, self.edges)
+        widened = self._classify_on(loaded, wide)
+        for name in self.classes:
+            self.assertAlmostEqual(widened[name], narrow[name], delta=0.01)
+
+    def test_a_wider_run_of_another_step_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            loaded = self._saved(tmp, x_bins=self.edges)
+        with self.assertRaisesRegex(ValueError, "bins"):
+            self._classify_on(loaded, np.logspace(2.9, 5.8, 101))
+
 
 @unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
 class TrainNetworkTests(unittest.TestCase):

@@ -94,9 +94,10 @@ NGEM = Instrument(
 )
 
 # The LumaCam event camera on INES. Its runs are saved as one image per
-# 1 us frame from the start of the pulse; with the nGEM geometry this puts
-# the Au, Ta and In resonances within 1 % of ENDF. The detector width is
-# nGEM's until it is measured from a LumaCam gold run.
+# 1 us frame. The time offset was measured from the Au, Ta, In and Ag
+# resonances between 1 and 500 eV, whose shifts from ENDF grow with the
+# neutron speed as a 1 us offset makes them. The detector width is nGEM's
+# until it is measured from a LumaCam gold run.
 LUMACAM = Instrument(
     name="lumacam",
     mantid_name="LUMACAM",
@@ -107,7 +108,7 @@ LUMACAM = Instrument(
     detector_width=0.00775,
     detector_bank="",
     flux=_ANALYSIS / "lumacam_flux.npz",
-    time_offset=0.0,
+    time_offset=1.0e-6,
 )
 
 INSTRUMENTS = {instrument.name: instrument for instrument in (NGEM, LUMACAM)}
