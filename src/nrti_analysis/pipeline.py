@@ -79,8 +79,10 @@ from nrti_analysis.analysis.element_search import (
     search_sections,
 )
 from nrti_analysis.analysis.energy_calibration import (
+    DEFAULT_TIME_OFFSETS,
     ScaleEstimate,
     candidate_templates,
+    describe_calibration,
     segmentation_scale,
 )
 from nrti_analysis.analysis.isotopes import (
@@ -162,8 +164,11 @@ class NRTIAnalysis:
     **Energy axis** (the CNN and the templates use the true ENDF energies)
 
     Attributes:
-        calibrate: Find the run's true flight path from where its dips
-            fall, and move the spectra to the true energy axis.
+        calibrate: Find the run's true flight path and time offset from
+            where its dips fall, and move the spectra to the true energy
+            axis.
+        fit_time_offset: Whether ``calibrate`` fits a time offset with the
+            flight path.
         flight_path: The true flight path (m), when it is known. Not with
             ``calibrate``.
         used_flight_path: The flight path (m) the run was converted to
@@ -257,6 +262,7 @@ class NRTIAnalysis:
 
     # energy axis
     calibrate: bool = False
+    fit_time_offset: bool = True
     flight_path: float | None = None
     used_flight_path: float | None = None
     flight_path_range: tuple[float, float] | None = None
@@ -439,7 +445,7 @@ class NRTIAnalysis:
         )
 
     def calibrate_energy(self, result: AnalysisResult) -> AnalysisResult:
-        """Find the run's true flight path from where its dips fall.
+        """Find the run's true flight path and time offset from where its dips fall.
 
         The CNN's and the fit's answers depend on the energy axis, so the
         returned result has none: run :meth:`classify_cnn` or
@@ -449,8 +455,8 @@ class NRTIAnalysis:
             result: The result of :meth:`segment` (or of any later step).
 
         Returns:
-            A copy of ``result`` with the energy scale, the flight path and
-            the scale estimate set.
+            A copy of ``result`` with the energy scale, the flight path, the
+            time offset and the scale estimate set.
         """
         templates = self._templates(result, with_cnn_classes=True)
         self._say("finding the energy scale")
@@ -460,12 +466,14 @@ class NRTIAnalysis:
             templates,
             flight_path_range=self.flight_path_range,
             used_flight_path=used,
+            time_offsets=DEFAULT_TIME_OFFSETS if self.fit_time_offset else None,
         )
         return replace(
             result,
             sections=section_records(result.arrays()),
             energy_scale=estimate.scale,
             flight_path=float(used / np.sqrt(estimate.scale)),
+            time_offset=estimate.time_offset,
             scale_estimate=estimate,
             cnn_classes=None,
             settings=self.settings(),
@@ -500,6 +508,7 @@ class NRTIAnalysis:
             layers=self.cnn_layers,
             layer_sigma=self.cnn_layer_sigma,
             energy_scale=result.energy_scale,
+            time_offset=result.time_offset,
         )
         for new, old in zip(sections, result.sections, strict=True):
             for key in ("fit", "fit_error", "isotopes"):
@@ -530,6 +539,7 @@ class NRTIAnalysis:
             result.arrays(),
             templates,
             energy_scale=result.energy_scale,
+            time_offset=result.time_offset,
             energy_range=(
                 None if self.fit_energy_range is None else tuple(self.fit_energy_range)
             ),
@@ -575,6 +585,7 @@ class NRTIAnalysis:
             isotopes.transmission,
             isotopes.seen,
             energy_scale=result.energy_scale,
+            time_offset=result.time_offset,
             energy_range=(
                 None if self.fit_energy_range is None else tuple(self.fit_energy_range)
             ),
@@ -686,6 +697,8 @@ class AnalysisResult:
         energy_scale: The recorded energy over the true one (1 when
             neither ``calibrate`` nor ``flight_path`` was given).
         flight_path: The true flight path that gives it, in metres.
+        time_offset: The true time of flight minus the one the energies
+            were converted with, in seconds (0 unless calibrated).
         scale_estimate: The calibration's details, when it was run.
         cnn_classes: The CNN's classes, when it was run.
         instrument: The name of the instrument the run is from.
@@ -700,6 +713,7 @@ class AnalysisResult:
     exposure: float | None = None
     energy_scale: float = 1.0
     flight_path: float | None = None
+    time_offset: float = 0.0
     scale_estimate: ScaleEstimate | None = None
     cnn_classes: list[str] | None = None
     instrument: str | None = None
@@ -760,10 +774,10 @@ class AnalysisResult:
     def summary(self) -> str:
         """What was found, as text: the segmentation, then each section."""
         lines = describe_segmentation(self.segmentation)
-        if self.energy_scale != 1.0:
+        if self.energy_scale != 1.0 or self.time_offset != 0.0:
+            used = self.used_flight_path or get_instrument(self.instrument).flight_path
             lines.append(
-                f"energies divided by {self.energy_scale:.4f} "
-                f"(flight path {self.flight_path:.3f} m)"
+                describe_calibration(self.energy_scale, self.time_offset, used)
             )
         lines.append("")
         for record in self.sections:
@@ -791,6 +805,7 @@ class AnalysisResult:
             "flight_path": None
             if self.flight_path is None
             else round(self.flight_path, 4),
+            "time_offset": self.time_offset,
             "sections": sections,
         }
         if self.scale_estimate is not None:

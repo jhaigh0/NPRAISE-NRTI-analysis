@@ -44,7 +44,7 @@ from nrti_analysis.analysis.element_search import (
     segmentation_centres,
     weighted_problem,
 )
-from nrti_analysis.analysis.energy_calibration import rescale
+from nrti_analysis.analysis.energy_calibration import rescale, used_flight_path_of
 from nrti_analysis.endf_data.templates import (
     element_isotopes,
     isotope_name,
@@ -326,6 +326,7 @@ def check_sections(
     seen: Callable[[str], bool],
     *,
     energy_scale: float = 1.0,
+    time_offset: float = 0.0,
     **options,
 ) -> list[dict]:
     """Check the isotopes of the elements found in each section.
@@ -338,6 +339,8 @@ def check_sections(
         isotope_transmission: As in :func:`check_isotopes`.
         seen: As in :func:`check_isotopes`.
         energy_scale: The recorded energy divided by the true one.
+        time_offset: The true time of flight minus the one the energies
+            were converted with, in seconds.
         **options: Passed to :func:`check_isotopes`.
 
     Returns:
@@ -350,9 +353,10 @@ def check_sections(
     spectra = np.asarray(data["spectra_samples"], dtype=float)
     errors = np.asarray(data["spectra_uncertainties"], dtype=float)
     centres = segmentation_centres(data["x_bins"])
-    if energy_scale != 1.0:
-        spectra = rescale(spectra, centres, energy_scale)
-        errors = rescale(errors, centres, energy_scale)
+    if energy_scale != 1.0 or time_offset != 0.0:
+        used = used_flight_path_of(data)
+        spectra = rescale(spectra, centres, energy_scale, time_offset, used)
+        errors = rescale(errors, centres, energy_scale, time_offset, used)
     checked = []
     for record in records:
         record = dict(record)

@@ -70,7 +70,9 @@ import numpy as np
 from scipy.optimize import minimize_scalar
 
 from nrti_analysis.analysis.energy_calibration import (
+    DEFAULT_TIME_OFFSETS,
     GridTemplates,
+    describe_calibration,
     estimate_scale,
     flight_path,
     rescale,
@@ -530,6 +532,7 @@ def search_sections(
     templates: Mapping[str, np.ndarray],
     *,
     energy_scale: float = 1.0,
+    time_offset: float = 0.0,
     skip_open_beam: bool = True,
     **options,
 ) -> list[dict]:
@@ -540,6 +543,8 @@ def search_sections(
             arrays of ``segmentation_arrays``.
         templates: The candidate transmissions, on the segmentation's bins.
         energy_scale: The recorded energy divided by the true one.
+        time_offset: The true time of flight minus the one the energies
+            were converted with, in seconds.
         skip_open_beam: Whether to leave out sections flagged open beam.
         **options: Passed to :func:`search_elements`.
 
@@ -560,9 +565,10 @@ def search_sections(
     pixels = np.asarray(data["region_pixels"], dtype=int)
     edges = np.asarray(data["x_bins"], dtype=float)
     centres = segmentation_centres(edges)
-    if energy_scale != 1.0:
-        spectra = rescale(spectra, centres, energy_scale)
-        errors = rescale(errors, centres, energy_scale)
+    if energy_scale != 1.0 or time_offset != 0.0:
+        used = used_flight_path_of(data)
+        spectra = rescale(spectra, centres, energy_scale, time_offset, used)
+        errors = rescale(errors, centres, energy_scale, time_offset, used)
     records = []
     for region, (spectrum, error) in enumerate(zip(spectra, errors)):
         record = {
@@ -616,6 +622,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Use the energy axis as recorded (ignored with --flight-path).",
     )
     parser.add_argument(
+        "--no-time-offset",
+        action="store_true",
+        help="Calibrate the energy scale alone, with no time offset.",
+    )
+    parser.add_argument(
         "--used-flight-path",
         type=float,
         default=None,
@@ -644,7 +655,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     results = {}
     for index, path in enumerate(args.segmentation):
-        scale = 1.0
+        scale, offset = 1.0, 0.0
         try:
             used = args.used_flight_path or used_flight_path_of(path)
             templates, _generator = templates_of.of_segmentation(path)
@@ -661,12 +672,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                         scales=trial_scales(used),
                         used_flight_path=used,
                         skip=np.asarray(data["open_beam"], dtype=bool),
+                        time_offsets=None
+                        if args.no_time_offset
+                        else DEFAULT_TIME_OFFSETS,
                     )
-                scale = estimate.scale
+                scale, offset = estimate.scale, estimate.time_offset
             records = search_sections(
                 path,
                 templates,
                 energy_scale=scale,
+                time_offset=offset,
                 sigma=args.sigma,
                 max_elements=args.max_elements,
                 floor=args.floor,
@@ -674,10 +689,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: {path}: {exc}", file=sys.stderr)
             return 1
-        print(
-            f"\n{path.name}: energy scale {scale:.4f} "
-            f"(flight path {flight_path(scale, used):.2f} m)"
-        )
+        print(f"\n{path.name}: {describe_calibration(scale, offset, used)}")
         for record in records:
             head = f"  section {record['region']} ({record['pixels']} px)"
             if "fit" in record:
@@ -695,6 +707,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         results[str(path)] = {
             "energy_scale": round(scale, 5),
             "flight_path": round(flight_path(scale, used), 4),
+            "time_offset": offset,
             "sections": records,
         }
     print(

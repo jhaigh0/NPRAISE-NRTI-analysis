@@ -60,7 +60,9 @@ from nrti_analysis.analysis.element_search import (
     search_sections,
 )
 from nrti_analysis.analysis.energy_calibration import (
+    DEFAULT_TIME_OFFSETS,
     GridTemplates,
+    describe_calibration,
     instrument_name_of,
     rescale,
     segmentation_scale,
@@ -306,12 +308,13 @@ def classify_sections(
     layers: bool = True,
     layer_sigma: float = 5.0,
     energy_scale: float = 1.0,
+    time_offset: float = 0.0,
 ) -> list[dict]:
     """Classify the sections of a saved segmentation.
 
     The network was trained on ENDF energies, so a run converted with the
-    wrong flight path must be moved to the true energy axis first:
-    ``energy_scale`` is the recorded energy over the true one (see
+    wrong flight path or times must be moved to the true energy axis
+    first, by ``energy_scale`` and ``time_offset`` (see
     :mod:`nrti_analysis.analysis.energy_calibration`).
 
     With ``layers``, a section that is another section with something on
@@ -331,6 +334,8 @@ def classify_sections(
         layers: Whether to look for layers.
         layer_sigma: The depth of dip, in sigma, a layer must have.
         energy_scale: The recorded energy divided by the true one.
+        time_offset: The true time of flight minus the one the energies
+            were converted with, in seconds.
 
     Returns:
         One record per section: its region number, pixels, whether it is
@@ -355,15 +360,16 @@ def classify_sections(
     if problem is not None:
         raise ValueError(problem)
 
-    if energy_scale != 1.0:
+    if energy_scale != 1.0 or time_offset != 0.0:
         if edges is None:
             raise ValueError(
                 "The file has no x_bins, so its energy axis cannot be rescaled."
             )
         centres = np.sqrt(edges[1:] * edges[:-1])
-        spectra = rescale(spectra, centres, energy_scale)
+        used = used_flight_path_of(data)
+        spectra = rescale(spectra, centres, energy_scale, time_offset, used)
         if errors is not None:
-            errors = rescale(errors, centres, energy_scale)
+            errors = rescale(errors, centres, energy_scale, time_offset, used)
 
     records = section_records(data)
     if threshold is None:
@@ -487,7 +493,7 @@ def describe_record(record: dict) -> list[str]:
 
 
 def _check_isotopes(
-    path, records, templates, used_flight_path, scale, floor
+    path, records, templates, used_flight_path, scale, offset, floor
 ) -> list[dict]:
     """Add the isotope checks of the elements found in a segmentation's sections."""
     elements = sorted(
@@ -513,6 +519,7 @@ def _check_isotopes(
         isotopes.transmission,
         isotopes.seen,
         energy_scale=scale,
+        time_offset=offset,
         floor=floor,
     )
 
@@ -585,8 +592,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     energy.add_argument(
         "--calibrate",
         action="store_true",
-        help="Find each run's energy scale from its own dips (energy_calibration) "
-        "and move it to the true energy axis before classifying.",
+        help="Find each run's energy scale and time offset from its own dips "
+        "(energy_calibration) and move it to the true energy axis before classifying.",
+    )
+    parser.add_argument(
+        "--no-time-offset",
+        action="store_true",
+        help="With --calibrate, fit the energy scale alone, with no time offset.",
     )
     energy.add_argument(
         "--flight-path",
@@ -630,7 +642,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     results = {}
     scales = {}
     for index, path in enumerate(args.segmentation):
-        scale = 1.0
+        scale, offset = 1.0, 0.0
         templates = None
         try:
             used = args.used_flight_path or used_flight_path_of(path)
@@ -652,15 +664,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             scale = (used / length) ** 2
         elif args.calibrate:
             try:
-                estimate = segmentation_scale(path, templates, used_flight_path=used)
+                estimate = segmentation_scale(
+                    path,
+                    templates,
+                    used_flight_path=used,
+                    time_offsets=None if args.no_time_offset else DEFAULT_TIME_OFFSETS,
+                )
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not calibrate {path}: {exc}", file=sys.stderr)
                 return 1
-            scale = estimate.scale
-        if scale != 1.0:
+            scale, offset = estimate.scale, estimate.time_offset
+        if scale != 1.0 or offset != 0.0:
             scales[str(path)] = {
                 "energy_scale": round(scale, 5),
                 "flight_path": round(used / np.sqrt(scale), 4),
+                "time_offset": offset,
             }
         try:
             if model is not None:
@@ -672,6 +690,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     layers=not args.no_layers,
                     layer_sigma=args.layer_sigma,
                     energy_scale=scale,
+                    time_offset=offset,
                 )
             else:
                 records = section_records(path)
@@ -681,7 +700,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.fit:
             try:
                 fits = search_sections(
-                    path, templates, energy_scale=scale, floor=args.floor
+                    path,
+                    templates,
+                    energy_scale=scale,
+                    time_offset=offset,
+                    floor=args.floor,
                 )
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not fit {path}: {exc}", file=sys.stderr)
@@ -693,7 +716,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.isotopes:
                 try:
                     records = _check_isotopes(
-                        path, records, templates, used, scale, args.floor
+                        path, records, templates, used, scale, offset, args.floor
                     )
                 except (OSError, KeyError, ValueError) as exc:
                     print(
@@ -702,11 +725,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
                     return 1
         print(f"\n{path.name}")
-        if scale != 1.0:
-            print(
-                f"  energies divided by {scale:.4f} "
-                f"(flight path {used / np.sqrt(scale):.3f} m)"
-            )
+        if scale != 1.0 or offset != 0.0:
+            print(f"  {describe_calibration(scale, offset, used)}")
         for record in records:
             print("\n".join(describe_record(record)))
             if "fit" in record:

@@ -8,10 +8,13 @@ import numpy as np
 
 from nrti_analysis.analysis.energy_calibration import (
     DEFAULT_SCALES,
+    DEFAULT_TIME_OFFSETS,
     DEFAULT_USED_FLIGHT_PATH,
+    describe_calibration,
     element_templates,
     estimate_scale,
     flight_path,
+    recorded_energies,
     rescale,
     scale_profile,
     scales_for,
@@ -115,6 +118,87 @@ class EstimateTests(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             scale_profile(np.ones(CENTRES.size), np.ones(CENTRES.size), CENTRES, {})
+
+
+# energies in meV, for the tests of the time offset
+MEV = CENTRES * 1000.0
+# E [meV] = _MASS * (L [m] / t [s]) ** 2
+_MASS = 0.5 * 1.67492750056e-27 / 1.602176634e-22
+
+
+def _dips_mev(positions, depth=2.0, width=0.004):
+    """A transmission on :data:`MEV` with Lorentzian dips at the given energies."""
+    optical = np.zeros_like(MEV)
+    for e in positions:
+        x = (np.log(MEV) - np.log(e)) / width
+        optical += depth / (1.0 + x * x)
+    return np.exp(-optical)
+
+
+class TimeOffsetTests(unittest.TestCase):
+    POSITIONS = np.array([4.9, 15.0, 60.3, 150.0, 400.0]) * 1000.0
+
+    def test_without_an_offset_the_energies_are_scaled(self):
+        np.testing.assert_allclose(recorded_energies(MEV, 1.02), 1.02 * MEV)
+
+    def test_an_offset_moves_the_recorded_time_of_flight(self):
+        used, true_length, offset = 23.43, 23.2, 1.0e-6
+        true_time = true_length * np.sqrt(_MASS / MEV)
+        expected = _MASS * (used / (true_time - offset)) ** 2
+        found = recorded_energies(MEV, (used / true_length) ** 2, offset, used)
+        np.testing.assert_allclose(found, expected, rtol=1e-10)
+        # the fast neutrons move most
+        ratio = found / MEV
+        self.assertGreater(ratio[-1], ratio[0])
+
+    def test_a_rescaled_spectrum_has_its_dips_back_in_place(self):
+        scale, offset = 1.01, 1.5e-6
+        recorded = _dips_mev(
+            recorded_energies(self.POSITIONS, scale, offset, 23.43), width=0.02
+        )
+        back = rescale(recorded, MEV, scale, offset, 23.43)
+        true = _dips_mev(self.POSITIONS, width=0.02)
+        ok = np.isfinite(back)
+        self.assertLess(np.abs(back[ok] - true[ok]).max(), 0.05)
+
+    def _recorded(self, scale, offset, seed=0):
+        rng = np.random.default_rng(seed)
+        moved = recorded_energies(
+            self.POSITIONS, scale, offset, DEFAULT_USED_FLIGHT_PATH
+        )
+        spectrum = 0.8 * _dips_mev(moved) + rng.normal(0.0, 0.002, MEV.size)
+        return np.clip(spectrum, 1e-4, None), np.full(MEV.size, 0.002)
+
+    def test_the_scale_and_the_offset_are_found(self):
+        templates = {"A": _dips_mev(self.POSITIONS), "B": _dips_mev([5.19e3, 30.6e3])}
+        for scale, offset in ((1.0, 0.0), (1.012, 1.0e-6), (0.99, -2.2e-6)):
+            with self.subTest(scale=scale, offset=offset):
+                spectrum, error = self._recorded(scale, offset)
+                estimate = estimate_scale(
+                    spectrum,
+                    error,
+                    MEV,
+                    templates,
+                    time_offsets=DEFAULT_TIME_OFFSETS,
+                )
+                self.assertAlmostEqual(estimate.scale, scale, delta=0.001)
+                self.assertAlmostEqual(estimate.time_offset, offset, delta=0.15e-6)
+                self.assertGreater(estimate.time_offset_error, 0.0)
+
+    def test_without_offsets_only_the_scale_is_fitted(self):
+        templates = {"A": _dips_mev(self.POSITIONS)}
+        spectrum, error = self._recorded(1.012, 0.0)
+        estimate = estimate_scale(spectrum, error, MEV, templates)
+        self.assertEqual(estimate.time_offset, 0.0)
+        self.assertEqual(estimate.time_offset_error, 0.0)
+        self.assertAlmostEqual(estimate.scale, 1.012, delta=0.001)
+
+    def test_the_calibration_in_words(self):
+        self.assertEqual(
+            describe_calibration(1.0, 0.0, 23.43),
+            "energies divided by 1.0000 (flight path 23.430 m)",
+        )
+        self.assertIn("+1.00 us", describe_calibration(1.0, 1.0e-6, 23.43))
 
 
 class ScaleRangeTests(unittest.TestCase):
