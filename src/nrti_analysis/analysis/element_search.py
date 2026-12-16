@@ -720,6 +720,7 @@ def search_sections(
     energy_scale: float = 1.0,
     time_offset: float = 0.0,
     skip_open_beam: bool = True,
+    sections: Sequence[int] | None = None,
     **options,
 ) -> list[dict]:
     """Search each section of a saved segmentation.
@@ -732,12 +733,16 @@ def search_sections(
         time_offset: The true time of flight minus the one the energies
             were converted with, in seconds.
         skip_open_beam: Whether to leave out sections flagged open beam.
+        sections: The numbers of the sections to search, or None for all.
         **options: Passed to :func:`search_elements`.
 
     Returns:
         One record per section: its region number, pixels, whether it is
         open beam, and (unless skipped) the fit (``"fit"``, a
         :class:`SearchResult`), or ``"fit_error"`` if it failed.
+
+    Raises:
+        ValueError: If a section asked for does not exist.
     """
     from nrti_analysis.analysis.segmentation import load_sections
 
@@ -751,6 +756,13 @@ def search_sections(
     pixels = np.asarray(data["region_pixels"], dtype=int)
     edges = np.asarray(data["x_bins"], dtype=float)
     centres = segmentation_centres(edges)
+    wanted = set(range(len(spectra)) if sections is None else sections)
+    unknown = sorted(wanted - set(range(len(spectra))))
+    if unknown:
+        raise ValueError(
+            f"There is no section {', '.join(map(str, unknown))}; the sections "
+            f"are 0 to {len(spectra) - 1}."
+        )
     if energy_scale != 1.0 or time_offset != 0.0:
         used = used_flight_path_of(data)
         spectra = rescale(spectra, centres, energy_scale, time_offset, used)
@@ -762,7 +774,7 @@ def search_sections(
             "pixels": int(pixels[region]),
             "open_beam": bool(open_beam[region]),
         }
-        if not (skip_open_beam and open_beam[region]):
+        if region in wanted and not (skip_open_beam and open_beam[region]):
             try:
                 record["fit"] = search_elements(
                     spectrum, error, centres, templates, **options
@@ -841,6 +853,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=True,
         help="Search for elements other than the known ones.",
     )
+    parser.add_argument(
+        "--sections",
+        nargs="+",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Search only these sections (default: all).",
+    )
     parser.add_argument("--sigma", type=float, default=DEFAULT_SIGMA)
     parser.add_argument("--max-elements", type=int, default=DEFAULT_MAX_ELEMENTS)
     parser.add_argument(
@@ -894,6 +914,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 known=args.known,
                 test=args.test,
                 search=args.search,
+                sections=args.sections,
             )
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: {path}: {exc}", file=sys.stderr)

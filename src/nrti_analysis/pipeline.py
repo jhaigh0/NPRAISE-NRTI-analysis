@@ -223,6 +223,9 @@ class NRTIAnalysis:
             whether or not the fit would have chosen it.
         fit_search: Whether the fit searches for elements other than the
             known ones.
+        fit_sections: The numbers of the sections to fit, or None for all.
+            The others keep the fit they had, so single sections can be
+            refitted with their own known or tested elements.
 
     **Other**
 
@@ -295,6 +298,7 @@ class NRTIAnalysis:
     fit_known: Sequence[str] = ()
     fit_test: Sequence[str] = ()
     fit_search: bool = True
+    fit_sections: Sequence[int] | None = None
 
     verbose: bool = False
 
@@ -541,7 +545,11 @@ class NRTIAnalysis:
         Returns:
             A copy of ``result`` whose records have the fit's answer
             (``"fit"``, or ``"fit_error"`` if it failed). Any answers of the
-            CNN in ``result`` are kept.
+            CNN in ``result`` are kept, and with ``fit_sections`` so are
+            the fits of the other sections.
+
+        Raises:
+            ValueError: If a section in ``fit_sections`` does not exist.
         """
         templates = self._templates(result, with_cnn_classes=False)
         self._say("fitting the sections")
@@ -562,11 +570,15 @@ class NRTIAnalysis:
             known=tuple(self.fit_known),
             test=tuple(self.fit_test),
             search=self.fit_search,
+            sections=None if self.fit_sections is None else list(self.fit_sections),
         )
         if self.fit_isotopes:
             found = self._check_isotopes(result, found, templates)
         sections = []
-        for old, new in zip(result.sections, found, strict=True):
+        for region, (old, new) in enumerate(zip(result.sections, found, strict=True)):
+            if self.fit_sections is not None and region not in self.fit_sections:
+                sections.append(old)
+                continue
             keys = ("fit", "fit_error", "isotopes")
             record = {k: v for k, v in old.items() if k not in keys}
             for key in keys:

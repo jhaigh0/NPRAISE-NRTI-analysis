@@ -251,6 +251,23 @@ class RunTests(unittest.TestCase):
             any(s.get("fit").elements for s in self.result.sections if "fit" in s)
         )
 
+    def test_one_section_is_refitted_and_the_others_keep_their_fit(self):
+        section = self._section_of(MATERIAL_B)
+        other = self._section_of(MATERIAL_A)
+        analysis = NRTIAnalysis(
+            sample=self.sample,
+            empty=self.empty,
+            x_bins=X_BINS,
+            fit_sections=[section],
+            fit_known=["Aa"],
+        )
+        with mock.patch("nrti_analysis.pipeline.candidate_templates", _fake_templates):
+            refitted = analysis.classify_fit(self.result)
+            with self.assertRaisesRegex(ValueError, "no section 9"):
+                analysis.with_settings(fit_sections=[9]).classify_fit(self.result)
+        self.assertEqual(refitted.sections[section]["fit"].known, ["Aa"])
+        self.assertIs(refitted.sections[other], self.result.sections[other])
+
     def test_the_templates_are_built_once_and_shared_by_copies(self):
         analysis = NRTIAnalysis(
             sample=self.sample,

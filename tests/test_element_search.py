@@ -339,6 +339,18 @@ class SearchSectionsTests(unittest.TestCase):
         self.assertEqual(sorted(records[2]["fit"].elements), ["Bb", "Dd"])
         self.assertIsInstance(records[1]["fit"], SearchResult)
 
+    def test_only_the_sections_asked_for_are_searched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            records = search_sections(self._save(folder), _templates(), sections=[2])
+        self.assertNotIn("fit", records[1])
+        self.assertEqual(sorted(records[2]["fit"].elements), ["Bb", "Dd"])
+
+    def test_a_section_that_does_not_exist_raises(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self._save(folder)
+            with self.assertRaisesRegex(ValueError, "no section 3"):
+                search_sections(path, _templates(), sections=[3])
+
     def test_a_shifted_energy_axis_is_moved_back(self):
         with tempfile.TemporaryDirectory() as folder:
             path = self._save(folder, scale=1.03)

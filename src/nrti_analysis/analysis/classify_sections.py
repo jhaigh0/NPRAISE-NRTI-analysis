@@ -610,6 +610,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="With --fit, search for elements other than the known ones.",
     )
     parser.add_argument(
+        "--sections",
+        nargs="+",
+        type=int,
+        default=None,
+        metavar="N",
+        help="With --fit, fit only these sections (default: all).",
+    )
+    parser.add_argument(
         "--isotopes",
         action="store_true",
         help="With --fit, check whether the isotopes of each element found are in "
@@ -667,7 +675,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("give --cnn-model, --fit, or both")
     if args.isotopes and not args.fit:
         parser.error("--isotopes needs --fit")
-    for given, name in ((args.known, "--known"), (args.test, "--test")):
+    for given, name in (
+        (args.known, "--known"),
+        (args.test, "--test"),
+        (args.sections, "--sections"),
+    ):
         if given and not args.fit:
             parser.error(f"{name} needs --fit")
     if args.flight_path is not None and len(args.flight_path) not in (
@@ -768,6 +780,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     known=args.known,
                     test=args.test,
                     search=args.search,
+                    sections=args.sections,
                 )
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not fit {path}: {exc}", file=sys.stderr)
