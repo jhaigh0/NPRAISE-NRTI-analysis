@@ -86,10 +86,12 @@ up best at the true one. See
 ## The CNN
 
 {meth}`~nrti_analysis.NRTIAnalysis.classify_cnn` gives each section's
-spectrum to a one-dimensional convolutional network: three convolutional
-blocks, an average pooling that keeps the network from depending on
-exactly where a resonance sits, and a small dense head. Each spectrum is
-divided by its median first, so only its shape is used.
+spectrum to a one-dimensional convolutional network. Its convolutional
+blocks describe the spectrum around each bin, and for each element it
+averages that description under the element's dips, which it is given
+from ENDF. One small head, shared by every element, turns those averages
+into the element's probability. Each spectrum is divided by its median
+first, so only its shape is used.
 
 - **Trained on simulated spectra.** The networks are trained on spectra
   made from the ENDF cross-sections, with random thicknesses, counting
