@@ -563,6 +563,43 @@ class ClassifySectionsTests(unittest.TestCase):
         self.assertEqual([r["cnn"]["element"] for r in strict], ["none", "none"])
         self.assertEqual([r["cnn"]["element"] for r in given], ["Ag+Au", "Ag+Au"])
 
+    def test_tested_elements_are_reported_whatever_their_probability(self):
+        from nrti_analysis.analysis.classify_sections import (
+            classify_sections,
+            describe_record,
+        )
+
+        torch.manual_seed(0)
+        classes = ["Ag", "Au", "Cu", "Zn"]
+        model = build_model(len(classes), 64, pool=8, multilabel=True)
+        spectra = np.random.default_rng(0).uniform(0.5, 1.0, size=(1, 64))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "regions.npz"
+            np.savez(
+                path,
+                spectra_samples=spectra,
+                open_beam=np.array([False]),
+                region_pixels=np.array([100]),
+            )
+            record = classify_sections(
+                path,
+                model,
+                classes,
+                top=1,
+                threshold=[0.5, 0.5, 1.0, 0.0],
+                test=["Cu", "Zn"],
+            )[0]
+            with self.assertRaisesRegex(ValueError, "does not know Fe"):
+                classify_sections(path, model, classes, test=["Fe"])
+        tested = record["cnn"]["tested"]
+        self.assertEqual(list(tested), ["Cu", "Zn"])
+        self.assertFalse(tested["Cu"]["seen"])
+        self.assertTrue(tested["Zn"]["seen"])
+        self.assertEqual(tested["Cu"]["threshold"], 1.0)
+        line = describe_record(record)[1]
+        self.assertIn("tested Cu", line)
+        self.assertIn("(not seen)", line)
+
 
 @unittest.skipUnless(HAS_TORCH, "PyTorch is not installed")
 class CalibrationTests(unittest.TestCase):

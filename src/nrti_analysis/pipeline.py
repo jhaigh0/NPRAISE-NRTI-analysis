@@ -192,6 +192,8 @@ class NRTIAnalysis:
             of per-class thresholds. By default the thresholds saved with
             the network, or 0.5.
         cnn_top: How many of the most likely elements to report.
+        cnn_test: Elements whose probability is reported whatever it is,
+            and whether it is above the threshold.
         cnn_layers: Whether to classify the layer on top of a section that is
             another section with something on top.
         cnn_layer_sigma: The depth of dip, in sigma, such a layer must have.
@@ -282,6 +284,7 @@ class NRTIAnalysis:
     cnn_model: str | Path | None = None
     cnn_threshold: float | Sequence[float] | str | Path | None = None
     cnn_top: int = 3
+    cnn_test: Sequence[str] = ()
     cnn_layers: bool = True
     cnn_layer_sigma: float = 5.0
 
@@ -523,6 +526,7 @@ class NRTIAnalysis:
             layer_sigma=self.cnn_layer_sigma,
             energy_scale=result.energy_scale,
             time_offset=result.time_offset,
+            test=tuple(self.cnn_test),
         )
         for new, old in zip(sections, result.sections, strict=True):
             for key in ("fit", "fit_error", "isotopes"):

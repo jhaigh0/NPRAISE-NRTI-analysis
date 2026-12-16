@@ -327,6 +327,7 @@ def classify_sections(
     layer_sigma: float = 5.0,
     energy_scale: float = 1.0,
     time_offset: float = 0.0,
+    test: Sequence[str] = (),
 ) -> list[dict]:
     """Classify the sections of a saved segmentation.
 
@@ -357,19 +358,29 @@ def classify_sections(
         energy_scale: The recorded energy divided by the true one.
         time_offset: The true time of flight minus the one the energies
             were converted with, in seconds.
+        test: Classes whose probability is reported whatever it is.
 
     Returns:
         One record per section: its region number, pixels, whether it is
         open beam, its weights as a mix of other sections (if it is one),
         and for the others the CNN's answer under ``"cnn"``: the predicted
         ``element``, the ``top`` most likely elements with their
-        ``probabilities`` and ``spread``, and the ``layer`` on top of
-        another section, when it is one.
+        ``probabilities`` and ``spread``, the ``tested`` classes (each
+        with its ``probability``, ``spread``, ``threshold`` and whether it
+        is ``seen``), and the ``layer`` on top of another section, when it
+        is one.
 
     Raises:
         ValueError: If the sections are not binned like the spectra the
-            network was trained on.
+            network was trained on, or a tested element is not one of its
+            classes.
     """
+    unknown = [name for name in test if name not in classes]
+    if unknown:
+        raise ValueError(
+            f"The network does not know {', '.join(unknown)}; it knows "
+            f"{', '.join(classes)}."
+        )
     data = load_sections(path)
     spectra = np.asarray(data["spectra_samples"], dtype=float)
     open_beam = np.asarray(data["open_beam"], dtype=bool)
@@ -402,6 +413,20 @@ def classify_sections(
         threshold = getattr(model, "thresholds", None)
         if threshold is None:
             threshold = 0.5
+    thresholds = np.broadcast_to(np.asarray(threshold, dtype=float), (len(classes),))
+
+    def tested(p, s):
+        """The probabilities of the tested classes."""
+        found = {}
+        for name in dict.fromkeys(test):
+            i = classes.index(name)
+            found[name] = {
+                "probability": round(float(p[i]), 3),
+                "spread": round(float(s[i]), 3),
+                "threshold": round(float(thresholds[i]), 3),
+                "seen": bool(p[i] > thresholds[i]),
+            }
+        return found
 
     wanted = [r for r in range(len(spectra)) if not open_beam[r]]
     if wanted:
@@ -418,6 +443,8 @@ def classify_sections(
                 "probabilities": {classes[i]: round(float(p[i]), 3) for i in order},
                 "spread": {classes[i]: round(float(s[i]), 3) for i in order},
             }
+            if test:
+                records[region]["cnn"]["tested"] = tested(p, s)
 
     if layers and errors is not None:
         found = find_layers(spectra, errors, open_beam, sigma=layer_sigma)
@@ -447,6 +474,8 @@ def classify_sections(
                     "spread": {classes[i]: round(float(s[i]), 3) for i in order},
                     "same_as_base": bool(same and name != "none"),
                 }
+                if test:
+                    records[t]["cnn"]["layer"]["tested"] = tested(p, s)
     return records
 
 
@@ -456,6 +485,18 @@ def _format(record: dict) -> str:
     return ", ".join(
         f"{k} {v:.2f}" + (f"±{spread[k]:.2f}" if spread.get(k, 0.0) > 0 else "")
         for k, v in record["probabilities"].items()
+    )
+
+
+def _tested(record: dict) -> str:
+    """The tested classes of a record, e.g. ``'; tested Cu 0.04 (not seen)'``."""
+    if not record.get("tested"):
+        return ""
+    return "; tested " + ", ".join(
+        f"{name} {t['probability']:.2f}"
+        + (f"±{t['spread']:.2f}" if t["spread"] > 0 else "")
+        + ("" if t["seen"] else " (not seen)")
+        for name, t in record["tested"].items()
     )
 
 
@@ -479,14 +520,14 @@ def describe_record(record: dict) -> list[str]:
     lines = [f"{head}{mix}"]
     cnn = record.get("cnn", {})
     if "element" in cnn:
-        lines.append(f"    CNN: {cnn['element']} ({_format(cnn)})")
+        lines.append(f"    CNN: {cnn['element']} ({_format(cnn)}{_tested(cnn)})")
     if "layer" in cnn:
         layer = cnn["layer"]
         lines.append(
             f"    CNN, layer on top of section {layer['over']} "
             f"(k {layer['k']:.2f}, explains {layer['explained']:.0%}, "
             f"dip {layer['dip_sigma']:.0f} sigma): "
-            f"{layer['element']} ({_format(layer)})"
+            f"{layer['element']} ({_format(layer)}{_tested(layer)})"
             + (
                 " - the base's own element, so most likely a thickness difference"
                 if layer["same_as_base"]
@@ -572,6 +613,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Classify with this network (from nrti-train-cnn), or 'default' "
         "for the one shipped with the package for each run's instrument.",
+    )
+    parser.add_argument(
+        "--cnn-test",
+        nargs="+",
+        default=[],
+        metavar="ELEMENT",
+        help="With --cnn-model, elements whose probability is reported whatever it is.",
     )
     parser.add_argument(
         "--fit",
@@ -673,6 +721,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cnn_model is None and not args.fit:
         parser.error("give --cnn-model, --fit, or both")
+    if args.cnn_test and args.cnn_model is None:
+        parser.error("--cnn-test needs --cnn-model")
     if args.isotopes and not args.fit:
         parser.error("--isotopes needs --fit")
     for given, name in (
@@ -763,6 +813,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     layer_sigma=args.layer_sigma,
                     energy_scale=scale,
                     time_offset=offset,
+                    test=args.cnn_test,
                 )
             else:
                 records = section_records(path)
