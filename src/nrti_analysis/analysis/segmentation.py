@@ -1675,6 +1675,7 @@ def segmentation_arrays(
     *,
     instrument: str | None = None,
     used_flight_path: float | None = None,
+    time_offset: float | None = None,
 ) -> dict:
     """The regions and their spectra as named arrays.
 
@@ -1687,8 +1688,9 @@ def segmentation_arrays(
     others, all zero if it is not one). When the pixels were mapped they hold
     ``fractions`` and ``fraction_uncertainties`` (rows, cols, sections),
     ``pixel_chi2`` and the full-resolution ``section_labels``. When they are
-    given, ``instrument`` (its name) and ``used_flight_path`` (the flight path
-    the energies were converted with, in metres) are kept too.
+    given, ``instrument`` (its name), ``used_flight_path`` (the flight path
+    the energies were converted with, in metres) and ``time_offset`` (the
+    time offset the energies lack, in seconds) are kept too.
     """
     n = result.n_regions
     section_of_region = np.full(n, -1, dtype=int)
@@ -1731,6 +1733,8 @@ def segmentation_arrays(
         arrays["instrument"] = np.array(instrument)
     if used_flight_path is not None:
         arrays["used_flight_path"] = np.array(float(used_flight_path))
+    if time_offset is not None:
+        arrays["time_offset"] = np.array(float(time_offset))
     return arrays
 
 
@@ -1741,12 +1745,17 @@ def save_segmentation(
     *,
     instrument: str | None = None,
     used_flight_path: float | None = None,
+    time_offset: float | None = None,
 ) -> None:
     """Save the regions and their spectra (:func:`segmentation_arrays`) to a ``.npz``."""
     np.savez(
         path,
         **segmentation_arrays(
-            result, x_bins, instrument=instrument, used_flight_path=used_flight_path
+            result,
+            x_bins,
+            instrument=instrument,
+            used_flight_path=used_flight_path,
+            time_offset=time_offset,
         ),
     )
 
@@ -1762,6 +1771,7 @@ SECTION_ARRAYS = (
     "empty_counts",
     "instrument",
     "used_flight_path",
+    "time_offset",
 )
 
 
@@ -1798,10 +1808,13 @@ class RunGeometry(NamedTuple):
             we know.
         flight_path: The flight path its energies were converted with, in
             metres, or None when the file does not hold it.
+        time_offset: The time offset its energies were converted with, in
+            seconds (0 for runs converted by Mantid).
     """
 
     instrument: Instrument | None = None
     flight_path: float | None = None
+    time_offset: float = 0.0
 
 
 def workspace_geometry(ws) -> RunGeometry:
@@ -2237,6 +2250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         x_bins,
         instrument=instrument.name,
         used_flight_path=geometry.flight_path or instrument.flight_path,
+        time_offset=instrument.time_offset - geometry.time_offset,
     )
     print("\n".join(describe_segmentation(result)))
     if args.plot is not None:

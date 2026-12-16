@@ -278,6 +278,19 @@ def used_flight_path_of(source) -> float:
     return DEFAULT_USED_FLIGHT_PATH
 
 
+def time_offset_of(source) -> float:
+    """The time offset a segmentation's energies lack, in seconds (0 if it holds none).
+
+    Args:
+        source: The ``.npz`` file written by ``save_segmentation``, or its
+            arrays.
+    """
+    from nrti_analysis.analysis.segmentation import load_sections
+
+    data = load_sections(source)
+    return float(data["time_offset"]) if "time_offset" in data else 0.0
+
+
 def flight_path(scale: float, used: float = DEFAULT_USED_FLIGHT_PATH) -> float:
     """The true flight path of a run whose energies are off by ``scale``."""
     return float(used / np.sqrt(scale))
@@ -564,6 +577,7 @@ def estimate_scale(
     skip: Sequence[bool] | None = None,
     fit_time_offset: bool = False,
     n_bands: int = DEFAULT_BANDS,
+    time_offset: float = 0.0,
 ) -> ScaleEstimate:
     """The energy scale and time offset shared by the sections of a run.
 
@@ -593,6 +607,7 @@ def estimate_scale(
         skip: Sections to leave out, e.g. the open beam.
         fit_time_offset: Whether to fit a time offset too.
         n_bands: The number of bands the offset is measured in.
+        time_offset: The time offset, in seconds, when it is not fitted.
 
     Returns:
         The estimate.
@@ -609,7 +624,7 @@ def estimate_scale(
     bound = (
         np.array([-MAX_TIME_OFFSET, MAX_TIME_OFFSET])
         if fit_time_offset
-        else np.zeros(1)
+        else np.array([float(time_offset)])
     )
     inside = _inside(centres, scales, bound, used_flight_path)
     used = [i for i in range(len(spectra)) if not skip[i]]
@@ -618,7 +633,7 @@ def estimate_scale(
     counts = {i: float(np.isfinite(spectra[i]).sum()) for i in used}
     dof = sum(counts.values())
 
-    offset, offset_error = 0.0, 0.0
+    offset, offset_error = (0.0 if fit_time_offset else float(time_offset)), 0.0
     local = {}
     if fit_time_offset:
         for i in used:
@@ -835,6 +850,7 @@ def segmentation_scale(
     flight_path_range: tuple[float, float] | None = None,
     used_flight_path: float = DEFAULT_USED_FLIGHT_PATH,
     fit_time_offset: bool = False,
+    time_offset: float | None = None,
 ) -> ScaleEstimate:
     """The energy scale (and time offset) of a segmentation's run, from its sections' dips.
 
@@ -847,6 +863,8 @@ def segmentation_scale(
             default the scales of :data:`DEFAULT_SCALES` are tried.
         used_flight_path: The flight path the run was converted with.
         fit_time_offset: Whether to fit a time offset too.
+        time_offset: The time offset, in seconds, when it is not fitted. By
+            default the one the segmentation holds (:func:`time_offset_of`).
 
     Returns:
         The estimate. The open-beam sections are left out.
@@ -871,6 +889,7 @@ def segmentation_scale(
         used_flight_path=used_flight_path,
         skip=np.asarray(data["open_beam"], dtype=bool),
         fit_time_offset=fit_time_offset,
+        time_offset=time_offset_of(data) if time_offset is None else time_offset,
     )
 
 

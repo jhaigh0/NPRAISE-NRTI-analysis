@@ -458,6 +458,7 @@ class NRTIAnalysis:
             flight_path=self.flight_path,
             instrument=instrument.name,
             used_flight_path=used,
+            time_offset=instrument.time_offset - geometry.time_offset,
             settings=self.settings(),
         )
 
@@ -484,6 +485,7 @@ class NRTIAnalysis:
             flight_path_range=self.flight_path_range,
             used_flight_path=used,
             fit_time_offset=self.fit_time_offset,
+            time_offset=result.time_offset,
         )
         return replace(
             result,
@@ -773,6 +775,7 @@ class AnalysisResult:
             self.x_bins,
             instrument=self.instrument,
             used_flight_path=self.used_flight_path,
+            time_offset=self.time_offset,
         )
 
     @property

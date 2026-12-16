@@ -305,5 +305,5 @@ def load_lumacam(
         (rows, cols),
         x_bins,
         read_triggers(path),
-        RunGeometry(instrument, length),
+        RunGeometry(instrument, length, instrument.time_offset),
     )

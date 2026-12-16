@@ -65,6 +65,7 @@ from nrti_analysis.analysis.energy_calibration import (
     instrument_name_of,
     rescale,
     segmentation_scale,
+    time_offset_of,
     used_flight_path_of,
 )
 from nrti_analysis.analysis.isotopes import (
@@ -767,6 +768,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         templates = None
         try:
             used = args.used_flight_path or used_flight_path_of(path)
+            offset = time_offset_of(path)
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: could not read {path}: {exc}", file=sys.stderr)
             return 1

@@ -56,9 +56,10 @@ class Instrument:
         flux: An empty-beam run of the instrument (``.npz``) whose spectrum
             gives the shape of its flux, used where a run has no empty run
             of its own, or None to take the flux as flat.
-        time_offset: The time of flight at the start of the first raw
-            time bin, in seconds, for data saved as time frames
-            (:mod:`nrti_analysis.loading.lumacam`).
+        time_offset: The true time of flight minus the recorded one, in
+            seconds. The LumaCam loader applies it when it converts the
+            frames to energy; for runs converted elsewhere (by Mantid), the
+            pipeline applies it with the energy scale.
     """
 
     name: str
@@ -80,7 +81,10 @@ class Instrument:
 
 # The nGEM detector on the INES beamline at ISIS. The moderator pulse is
 # the one quoted for INES (Marcucci et al., Sci. Rep. 15, 19344, 2025) and
-# the detector width was measured from the 60.29 eV resonance of gold.
+# the detector width was measured from the 60.29 eV resonance of gold. The
+# time offset was measured from the shifts of single dips from 1 to 480 eV
+# in five runs (Au, Ta, In, W, Hg), which grow with the neutron speed as a
+# 0.75 us offset makes them.
 NGEM = Instrument(
     name="ngem",
     mantid_name="NGEM",
@@ -91,6 +95,7 @@ NGEM = Instrument(
     detector_width=0.00775,
     detector_bank="main-detector-bank",
     flux=_ANALYSIS / "open_beam_flux.npz",
+    time_offset=0.75e-6,
 )
 
 # The LumaCam event camera on INES. Its runs are saved as one image per

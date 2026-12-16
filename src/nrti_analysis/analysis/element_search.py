@@ -87,6 +87,7 @@ from nrti_analysis.analysis.energy_calibration import (
     estimate_scale,
     flight_path,
     rescale,
+    time_offset_of,
     trial_scales,
     used_flight_path_of,
 )
@@ -887,6 +888,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         scale, offset = 1.0, 0.0
         try:
             used = args.used_flight_path or used_flight_path_of(path)
+            offset = time_offset_of(path)
             templates, _generator = templates_of.of_segmentation(path)
             if args.flight_path is not None:
                 length = args.flight_path[0 if len(args.flight_path) == 1 else index]
@@ -902,6 +904,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         used_flight_path=used,
                         skip=np.asarray(data["open_beam"], dtype=bool),
                         fit_time_offset=args.time_offset,
+                        time_offset=offset,
                     )
                 scale, offset = estimate.scale, estimate.time_offset
             records = search_sections(

@@ -3,7 +3,7 @@
 import json
 import tempfile
 import unittest
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 from unittest import mock
 
@@ -20,6 +20,7 @@ from nrti_analysis.analysis.segmentation import (
     SegmentationConfig,
     load_sections,
 )
+from nrti_analysis.instrument import NGEM
 from tests.test_segmentation import MATERIAL_A, MATERIAL_B, N_BINS, _scene
 
 # energy edges in meV, so that the bins run from 1 to 500 eV like the real grid
@@ -217,6 +218,8 @@ class RunTests(unittest.TestCase):
                 used_flight_path=23.0,
                 flight_path_range=(22.8, 23.2),
                 pixel_map=False,
+                # the synthetic run's energies are exact: no time offset
+                instrument=replace(NGEM, time_offset=0.0),
             ).run()
         self.assertIsNotNone(result.scale_estimate)
         self.assertAlmostEqual(result.energy_scale, 1.0, delta=0.002)

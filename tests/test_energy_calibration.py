@@ -222,6 +222,16 @@ class TimeOffsetTests(unittest.TestCase):
         self.assertEqual(estimate.time_offset_error, 0.0)
         self.assertAlmostEqual(estimate.scale, 1.012, delta=0.001)
 
+    def test_a_known_offset_is_applied_and_only_the_scale_is_fitted(self):
+        templates = {"A": _dips_mev(self.POSITIONS)}
+        spectrum, error = self._recorded(1.012, 1.0e-6)
+        known = estimate_scale(spectrum, error, MEV, templates, time_offset=1.0e-6)
+        ignored = estimate_scale(spectrum, error, MEV, templates)
+        self.assertEqual(known.time_offset, 1.0e-6)
+        self.assertAlmostEqual(known.scale, 1.012, delta=0.001)
+        # without the offset, the scale is pulled to make up for it
+        self.assertGreater(abs(ignored.scale - 1.012), abs(known.scale - 1.012))
+
     def test_the_calibration_in_words(self):
         self.assertEqual(
             describe_calibration(1.0, 0.0, 23.43),
