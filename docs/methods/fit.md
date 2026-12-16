@@ -92,6 +92,30 @@ In Python, `section["fit"]` is a
 elements in `.elements`, the tentative ones in `.tentative`, and every step
 in `.steps`.
 
+## Known elements
+
+When some of a sample's elements are known, give them as `fit_known`
+(`nrti-classify --fit --known In Cu`). Isotopes can be given too
+(`Ag-109`). The fit puts the known elements in first, whatever their
+significance, and the search then looks for anything else. Their dips are
+then taken by the right element, so they cannot be claimed by another with
+dips nearby. Known elements are not counted in `fit_max_elements`, and an
+isotope given as known leaves its element out of the search.
+
+Each element of the final fit, known or found, has a significance: how
+much $\chi^2$ rises when it is taken out, in $\sigma$ (scaled by the
+reduced $\chi^2$ like the threshold). A known element less significant
+than `fit_sigma` is marked *not seen*, so a section where it does not show
+stands out:
+
+```text
+fit: known In(13σ) Cu(2σ, not seen); Au(8927) (reduced chi2 18.7 -> 0.5)
+```
+
+Here In is confirmed, Cu is not seen, and the search found Au. In Python,
+`.known`, `.not_seen` and `.found` list them, and each step has its
+`.significance`.
+
 ## Isotopes
 
 The isotopes of an element have their resonances at different energies, so
