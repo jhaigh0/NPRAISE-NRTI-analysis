@@ -116,6 +116,29 @@ Here In is confirmed, Cu is not seen, and the search found Au. In Python,
 `.known`, `.not_seen` and `.found` list them, and each step has its
 `.significance`.
 
+## Testing elements
+
+To check an idea of what else is in a sample, give the elements to test as
+`fit_test` (`nrti-classify --fit --test Cu Zn`). Each is added on its own
+to the final fit of each section, and its significance is given whether or
+not the search would have chosen it, so an idea can be ruled out as well
+as confirmed:
+
+```text
+fit: In(3700432) Os(692)?; tested Cu(1σ, not seen) Os(11σ) (reduced chi2 3547.6 -> 6.3)
+```
+
+An element already in the fit keeps its significance there. In Python,
+`.tested` holds a
+{class}`~nrti_analysis.analysis.element_search.TestedElement` for each,
+and `.seen` lists those at least as significant as `fit_sigma`.
+
+With `fit_search=False` (`--no-search`), only the known and tested
+elements are fitted. Every significance is scaled by the reduced
+$\chi^2$ of the fit, so this only suits a section the known elements
+explain: where a strong element is missing from the fit, the others look
+weaker than they are.
+
 ## Isotopes
 
 The isotopes of an element have their resonances at different energies, so
