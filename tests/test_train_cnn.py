@@ -184,6 +184,18 @@ class CheckpointTests(unittest.TestCase):
                     load_model("other")
         self.assertEqual(classes, self.classes)
 
+    def test_the_default_is_the_network_shipped_for_the_instrument(self):
+        from nrti_analysis.analysis import cnn
+
+        with tempfile.TemporaryDirectory() as tmp:
+            save_model(self.model, Path(tmp) / "default.safetensors", self.classes)
+            other = list(reversed(self.classes))
+            save_model(self.model, Path(tmp) / "lumacam.safetensors", other)
+            with mock.patch.object(cnn, "MODELS_DIR", Path(tmp)):
+                self.assertEqual(load_model("default", "lumacam")[1], other)
+                self.assertEqual(load_model("default", "ngem")[1], self.classes)
+                self.assertEqual(load_model("default")[1], self.classes)
+
     def test_a_missing_file_is_named_in_the_error(self):
         with self.assertRaisesRegex(FileNotFoundError, "missing.safetensors"):
             load_model("missing.safetensors")

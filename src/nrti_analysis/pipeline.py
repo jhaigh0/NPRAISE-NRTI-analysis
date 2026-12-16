@@ -186,7 +186,7 @@ class NRTIAnalysis:
     Attributes:
         cnn_model: The trained network (a ``.safetensors`` file, or an
             older ``.pt``), or ``"default"`` for the network shipped with
-            the package.
+            the package for the run's instrument.
         cnn_threshold: The probability above which a multi-label network calls
             an element present: one value, one per class, or a ``.npy`` file
             of per-class thresholds. By default the thresholds saved with
@@ -491,7 +491,7 @@ class NRTIAnalysis:
         Raises:
             ValueError: If no ``cnn_model`` is set.
         """
-        model, classes = self._model()
+        model, classes = self._model(result.instrument)
         from nrti_analysis.analysis.cnn import instrument_warning
 
         warning = instrument_warning(model, result.instrument)
@@ -620,15 +620,15 @@ class NRTIAnalysis:
         if self.verbose:
             print(*args)
 
-    def _model(self):
-        """The network in ``cnn_model`` and its classes, loaded once."""
+    def _model(self, instrument: str | None):
+        """The network in ``cnn_model`` for an instrument and its classes, loaded once."""
         if self.cnn_model is None:
             raise ValueError("No CNN is set; give cnn_model=.")
-        key = ("cnn_model", str(self.cnn_model))
+        key = ("cnn_model", str(self.cnn_model), instrument)
         if key not in self._cache:
             from nrti_analysis.analysis.cnn import load_model
 
-            self._cache[key] = load_model(self.cnn_model)
+            self._cache[key] = load_model(self.cnn_model, instrument)
         return self._cache[key]
 
     def _templates(self, result: AnalysisResult, *, with_cnn_classes: bool) -> dict:
@@ -649,7 +649,7 @@ class NRTIAnalysis:
         else:
             candidates = candidates_for(edges, flux=result.flux)
             if with_cnn_classes and self.cnn_model is not None:
-                classes = self._model()[1]
+                classes = self._model(result.instrument)[1]
                 candidates = list(dict.fromkeys(candidates + list(classes)))
         key = (
             "templates",

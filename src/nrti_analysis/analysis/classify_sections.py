@@ -571,7 +571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=Path,
         default=None,
         help="Classify with this network (from nrti-train-cnn), or 'default' "
-        "for the one shipped with the package.",
+        "for the one shipped with the package for each run's instrument.",
     )
     parser.add_argument(
         "--fit",
@@ -651,13 +651,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         parser.error("give one --flight-path, or one per segmentation file")
 
-    model, classes = None, []
+    # one network per instrument: "default" names each instrument's own
+    try:
+        instruments = [instrument_name_of(path) for path in args.segmentation]
+    except (OSError, KeyError, ValueError) as exc:
+        print(f"Error: could not read a segmentation: {exc}", file=sys.stderr)
+        return 1
+    networks, classes = {}, []
     if args.cnn_model is not None:
         try:
-            model, classes = load_model(args.cnn_model)
+            for instrument in dict.fromkeys(instruments):
+                networks[instrument] = load_model(args.cnn_model, instrument)
         except (OSError, KeyError, RuntimeError) as exc:
             print(f"Error: could not load the model: {exc}", file=sys.stderr)
             return 2
+        classes = list(dict.fromkeys(c for _, own in networks.values() for c in own))
         print(f"the CNN's classes: {', '.join(classes)}")
 
     # every element that could be seen in the run, not just the network's
@@ -681,8 +689,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not build the templates: {exc}", file=sys.stderr)
                 return 2
+        model, own_classes = networks.get(instruments[index], (None, []))
         if model is not None:
-            warning = instrument_warning(model, instrument_name_of(path))
+            warning = instrument_warning(model, instruments[index])
             if warning is not None:
                 print(f"Warning: {path}: {warning}", file=sys.stderr)
         if args.flight_path is not None:
@@ -711,7 +720,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 records = classify_sections(
                     path,
                     model,
-                    classes,
+                    own_classes,
                     threshold=args.threshold,
                     layers=not args.no_layers,
                     layer_sigma=args.layer_sigma,

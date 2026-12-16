@@ -424,7 +424,7 @@ class Ensemble:
         return self
 
 
-def load_model(path: str | Path):
+def load_model(path: str | Path, instrument: str | None = None):
     """Load a network or an ensemble that was saved by :func:`save_model`.
 
     Networks saved before the safetensors format (PyTorch ``.pt``
@@ -434,6 +434,9 @@ def load_model(path: str | Path):
     Args:
         path: The file to read, or the name of a network shipped with the
             package (e.g. ``"default"``, see :func:`bundled_models`).
+        instrument: The name of the instrument the network is for. With it,
+            ``"default"`` loads the shipped network named after the
+            instrument, when there is one.
 
     Returns:
         The network (or :class:`Ensemble`), ready to predict, and the
@@ -447,7 +450,7 @@ def load_model(path: str | Path):
     Raises:
         FileNotFoundError: If there is no such file or shipped network.
     """
-    path = _resolve(path)
+    path = _resolve(path, instrument)
     # a PyTorch checkpoint is a zip; a .safetensors file is not
     legacy = zipfile.is_zipfile(path)
     header, states = _read_legacy(path) if legacy else _read_safetensors(path)
@@ -534,13 +537,21 @@ def bundled_models() -> list[str]:
     return sorted(p.stem for p in MODELS_DIR.glob("*.safetensors"))
 
 
-def _resolve(path: str | Path) -> Path:
-    """A model file, or the shipped network a bare name (no folder, no suffix) names."""
+def _resolve(path: str | Path, instrument: str | None = None) -> Path:
+    """A model file, or the shipped network a bare name (no folder, no suffix) names.
+
+    ``"default"`` names the network shipped for ``instrument`` when there is
+    one, and ``default.safetensors`` otherwise.
+    """
     candidate = Path(path)
     if candidate.exists():
         return candidate
     if candidate.suffix or len(candidate.parts) > 1:
         raise FileNotFoundError(f"No model file {str(path)!r}.")
+    if candidate.name == "default" and instrument is not None:
+        own = MODELS_DIR / f"{instrument.lower()}.safetensors"
+        if own.is_file():
+            return own
     bundled = MODELS_DIR / f"{candidate.name}.safetensors"
     if bundled.is_file():
         return bundled
