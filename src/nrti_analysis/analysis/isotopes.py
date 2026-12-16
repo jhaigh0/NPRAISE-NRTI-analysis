@@ -216,7 +216,12 @@ def check_isotopes(
     checked = {}
     added = {}
     for step in result.steps:
-        if step.tentative or step.amount <= 0:
+        # an isotope given as known is already a choice of isotopes
+        if (
+            step.tentative
+            or step.amount <= 0
+            or _element_of(step.element) != step.element
+        ):
             continue
         natural = natural_isotopes(step.element)
         measured = [name for name in natural if seen(name)]
@@ -383,10 +388,12 @@ def isotopes_of(elements: Sequence[str]) -> list[str]:
     """The isotopes of some elements that can be checked, by name.
 
     These are the naturally occurring isotopes of each element that has more
-    than one.
+    than one. Isotope names among the elements are passed over.
     """
     names = []
     for element in dict.fromkeys(elements):
+        if _element_of(element) != element:
+            continue
         natural = natural_isotopes(element)
         if len(natural) > 1:
             names.extend(natural)

@@ -588,6 +588,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         "sample, as where a section only partly covers it.",
     )
     parser.add_argument(
+        "--known",
+        nargs="+",
+        default=[],
+        metavar="ELEMENT",
+        help="With --fit, elements or isotopes (Ag-109) known to be in the sample: "
+        "they are fitted first, and the fit looks for others.",
+    )
+    parser.add_argument(
         "--isotopes",
         action="store_true",
         help="With --fit, check whether the isotopes of each element found are in "
@@ -645,6 +653,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("give --cnn-model, --fit, or both")
     if args.isotopes and not args.fit:
         parser.error("--isotopes needs --fit")
+    if args.known and not args.fit:
+        parser.error("--known needs --fit")
     if args.flight_path is not None and len(args.flight_path) not in (
         1,
         len(args.segmentation),
@@ -671,7 +681,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # every element that could be seen in the run, not just the network's
     # classes: an element the network does not know would otherwise be
     # lined up with one it does, at an absurd scale
-    templates_of = GridTemplates(extra=classes)
+    templates_of = GridTemplates(extra=classes + args.known)
 
     results = {}
     scales = {}
@@ -740,6 +750,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     energy_scale=scale,
                     time_offset=offset,
                     floor=args.floor,
+                    known=args.known,
                 )
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not fit {path}: {exc}", file=sys.stderr)

@@ -204,6 +204,56 @@ class FloorTests(unittest.TestCase):
         self.assertEqual(result.floor, 0.0)
 
 
+class KnownElementTests(unittest.TestCase):
+    """Tests for search_elements with elements known to be in the sample."""
+
+    def test_a_known_element_comes_first_and_the_search_finds_the_rest(self):
+        spectrum, error = _measured({"Aa": 1.5, "Cc": 0.4})
+        result = search_elements(spectrum, error, CENTRES, _templates(), known=["Cc"])
+        self.assertEqual([s.element for s in result.steps], ["Cc", "Aa"])
+        self.assertEqual(result.known, ["Cc"])
+        self.assertEqual(result.found, ["Aa"])
+        self.assertTrue(result.summary().startswith("known Cc("))
+
+    def test_a_known_element_that_is_not_there_has_no_significance(self):
+        spectrum, error = _measured({"Aa": 1.0})
+        result = search_elements(spectrum, error, CENTRES, _templates(), known=["Bb"])
+        significance = {s.element: s.significance for s in result.steps}
+        self.assertEqual(result.found, ["Aa"])
+        self.assertLess(significance["Bb"], 5.0)
+        self.assertGreater(significance["Aa"], 50.0)
+        self.assertEqual(result.not_seen, ["Bb"])
+        self.assertIn("Bb(", result.summary())
+        self.assertIn("not seen", result.summary())
+
+    def test_known_elements_are_not_counted_in_max_elements(self):
+        spectrum, error = _measured({"Aa": 1.5, "Cc": 0.4})
+        result = search_elements(
+            spectrum, error, CENTRES, _templates(), known=["Aa"], max_elements=1
+        )
+        self.assertEqual(result.elements, ["Aa", "Cc"])
+
+    def test_a_known_isotope_leaves_its_element_out_of_the_search(self):
+        templates = _templates()
+        templates["Aa-7@1"] = _transmission(DIPS["Aa"][:2])
+        spectrum, error = _measured({"Aa": 1.0})
+        result = search_elements(spectrum, error, CENTRES, templates, known=["Aa-7"])
+        self.assertEqual(result.known, ["Aa-7"])
+        self.assertNotIn("Aa", result.elements)
+
+    def test_a_known_element_without_templates_raises(self):
+        spectrum, error = _measured({"Aa": 1.0})
+        with self.assertRaisesRegex(ValueError, "known Ee"):
+            search_elements(spectrum, error, CENTRES, _templates(), known=["Ee"])
+
+    def test_the_result_names_the_known_elements(self):
+        spectrum, error = _measured({"Aa": 1.0})
+        result = search_elements(spectrum, error, CENTRES, _templates(), known=["Aa"])
+        plain = json.loads(json.dumps(result.to_dict()))
+        self.assertEqual(plain["known"], ["Aa"])
+        self.assertTrue(plain["steps"][0]["known"])
+
+
 class SearchSectionsTests(unittest.TestCase):
     """Tests for search_sections on a saved segmentation."""
 

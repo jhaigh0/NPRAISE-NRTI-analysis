@@ -3,6 +3,8 @@
 These need no network, so they run in the default environment.
 """
 
+import contextlib
+import io
 import unittest
 
 import numpy as np
@@ -10,6 +12,7 @@ import numpy as np
 from nrti_analysis.analysis.classify_sections import (
     deepest_dip,
     find_layers,
+    main,
     separate_layer,
 )
 
@@ -99,6 +102,25 @@ class DeepestDipTests(unittest.TestCase):
 
     def test_too_few_bins_gives_zero(self):
         self.assertEqual(deepest_dip(np.zeros(5), np.ones(5)), 0.0)
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_known_elements_need_the_fit(self):
+        with (
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            self.assertRaises(SystemExit),
+        ):
+            main(
+                [
+                    "--segmentation",
+                    "a.npz",
+                    "--cnn-model",
+                    "default",
+                    "--known",
+                    "Au",
+                ]
+            )
+        self.assertIn("--known needs --fit", stderr.getvalue())
 
 
 if __name__ == "__main__":

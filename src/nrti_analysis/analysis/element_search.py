@@ -31,6 +31,12 @@ already chosen), and stops when the best one left lowers it by less than
 the reduced :math:`\chi^2` keeps a spectrum that the templates cannot
 match exactly from collecting spurious elements.
 
+Elements (or isotopes) that are known to be in the sample can be given as
+``known``. They are put in the fit first, whatever their significance, and
+the search then looks for anything else. The significance of each element
+in the final fit, known or found, is how much :math:`\chi^2` rises when it
+is taken out, so a known element the spectrum does not show stands out.
+
 Where a section covers the sample only in part, a share :math:`a` of the
 beam passes beside it, and the measured transmission is
 :math:`(1 - a) T + a`: the dips of a thick sample have flat bottoms at
@@ -127,6 +133,9 @@ class SearchStep:
         reduced_chi2_before: The reduced chi-squared before it was added.
         tentative: Whether it is probably the leftover of a poor fit of a
             stronger element rather than a real one.
+        known: Whether it was given as known, rather than found.
+        significance: How much the chi-squared of the final fit rises
+            when it is taken out, in sigma (scaled like the threshold).
     """
 
     element: str
@@ -135,6 +144,8 @@ class SearchStep:
     amount: float
     reduced_chi2_before: float
     tentative: bool = False
+    known: bool = False
+    significance: float = float("nan")
 
 
 @dataclass
@@ -150,6 +161,7 @@ class SearchResult:
         floor: The share of the beam that reaches the detector without
             passing through the sample (see :func:`search_elements`), 0
             when none was fitted.
+        sigma: The significance an element had to add.
     """
 
     steps: list[SearchStep] = field(default_factory=list)
@@ -158,11 +170,29 @@ class SearchResult:
     n_bins: int = 0
     chi2_end: float = float("nan")
     floor: float = 0.0
+    sigma: float = DEFAULT_SIGMA
 
     @property
     def elements(self) -> list[str]:
-        """The elements found, without the tentative ones."""
+        """The elements in the fit, known or found, without the tentative ones."""
         return [s.element for s in self.steps if not s.tentative]
+
+    @property
+    def known(self) -> list[str]:
+        """The elements given as known."""
+        return [s.element for s in self.steps if s.known]
+
+    @property
+    def not_seen(self) -> list[str]:
+        """The known elements less significant in the fit than ``sigma``."""
+        return [
+            s.element for s in self.steps if s.known and s.significance < self.sigma
+        ]
+
+    @property
+    def found(self) -> list[str]:
+        """The elements found by the search, without the tentative ones."""
+        return [s.element for s in self.steps if not (s.known or s.tentative)]
 
     @property
     def tentative(self) -> list[str]:
@@ -174,18 +204,34 @@ class SearchResult:
         return f", floor {self.floor:.3f}" if self.floor > 0 else ""
 
     def summary(self) -> str:
-        """The elements with their chi-squared improvements, e.g. ``Hf(8930) Zr(120)``."""
+        """The elements with their chi-squared improvements, e.g. ``Hf(8930) Zr(120)``.
+
+        Known elements come first, with their significance, e.g.
+        ``known Au(41σ) Cu(2σ, not seen); Hf(8930)``.
+        """
         if not self.steps:
             return "none"
-        return " ".join(
+        known = " ".join(
+            f"{s.element}({s.significance:.0f}σ"
+            f"{', not seen' if s.significance < self.sigma else ''})"
+            for s in self.steps
+            if s.known
+        )
+        found = " ".join(
             f"{s.element}({s.delta_chi2:.0f}){'?' if s.tentative else ''}"
             for s in self.steps
+            if not s.known
         )
+        if not known:
+            return found
+        return f"known {known}; {found or 'nothing else'}"
 
     def to_dict(self) -> dict:
         """The result as plain values, for JSON."""
         return {
             "elements": self.elements,
+            "known": self.known,
+            "not_seen": self.not_seen,
             "tentative": self.tentative,
             "steps": [
                 {
@@ -277,6 +323,7 @@ def search_elements(
     mismatch_chi2: float = DEFAULT_MISMATCH_CHI2,
     tentative_fraction: float = DEFAULT_TENTATIVE_FRACTION,
     floor: bool = DEFAULT_FLOOR,
+    known: Sequence[str] = (),
 ) -> SearchResult:
     """Find the elements of one spectrum by forward selection of templates.
 
@@ -302,13 +349,17 @@ def search_elements(
             sample, as where a section only partly covers it, so that its
             dips cannot fall below that share. It is kept only when it
             lowers the chi-squared as much as an element must.
+        known: Elements or isotopes (``'Ag-109'``) known to be in the
+            sample. They are fitted first, whatever their significance,
+            and are not counted in ``max_elements``. Their elements are
+            left out of the search.
 
     Returns:
-        The elements found, in order, with the fit's quality.
+        The elements, known then found, with the fit's quality.
 
     Raises:
         ValueError: If the shapes do not match, there are no templates,
-            or too few bins are usable.
+            a known element has none, or too few bins are usable.
     """
     transmission = np.asarray(transmission, dtype=float)
     uncertainty = np.asarray(uncertainty, dtype=float)
@@ -338,18 +389,25 @@ def search_elements(
         "mismatch_chi2": mismatch_chi2,
         "tentative_fraction": tentative_fraction,
         "floor": False,  # the searches it runs with each floor
+        "known": tuple(known),
     }
     if floor:
         return _search_with_floor(
             transmission, uncertainty, centres, templates, **options
         )
     symbols = np.array([key.split("@")[0] for key in keys])
+    missing = [name for name in known if name not in set(symbols)]
+    if missing:
+        raise ValueError(
+            f"There are no templates of the known {', '.join(missing)}: "
+            "nothing in the energy range could show it."
+        )
 
     problem = weighted_problem(
         transmission, uncertainty, centres, energy_range, min_transmission
     )
     used, _, target, base = problem
-    if used.sum() <= base.shape[1] + max_elements + 1:
+    if used.sum() <= base.shape[1] + len(known) + max_elements + 1:
         raise ValueError(f"Only {int(used.sum())} bins are usable, too few to search.")
     optical = np.vstack([problem.column(templates[k]) for k in keys])
     n_bins = int(used.sum())
@@ -361,18 +419,45 @@ def search_elements(
 
     chi2, _ = fit(base)
     result = SearchResult(
-        reduced_chi2_start=chi2 / (n_bins - base.shape[1]), n_bins=n_bins
+        reduced_chi2_start=chi2 / (n_bins - base.shape[1]), n_bins=n_bins, sigma=sigma
     )
     chosen: list[int] = []
     first_gain = None
+    # the known elements first, the one that fits best each time
+    waiting = list(dict.fromkeys(known))
+    while waiting:
+        current = np.column_stack([base] + [optical[i] for i in chosen])
+        trial_chi2, j = min(
+            (fit(np.column_stack([current, optical[j]]))[0], j)
+            for j in range(len(keys))
+            if symbols[j] in waiting
+        )
+        n_parameters = base.shape[1] + len(chosen) + 1
+        gain = chi2 - trial_chi2
+        first_gain = gain if first_gain is None else first_gain
+        result.steps.append(
+            SearchStep(
+                element=str(symbols[j]),
+                template=keys[j],
+                delta_chi2=gain,
+                amount=float("nan"),
+                reduced_chi2_before=chi2 / (n_bins - n_parameters + 1),
+                known=True,
+            )
+        )
+        waiting.remove(symbols[j])
+        chosen.append(j)
+        chi2 = trial_chi2
+    # an isotope known leaves its element out of the search too
+    excluded = {_element(name) for name in known}
     for _ in range(max_elements):
-        taken = {symbols[i] for i in chosen}
+        taken = {symbols[i] for i in chosen} | excluded
         current = (
             np.column_stack([base] + [optical[i] for i in chosen]) if chosen else base
         )
         best = None
         for j in range(len(keys)):
-            if symbols[j] in taken:
+            if symbols[j] in taken or _element(symbols[j]) in excluded:
                 continue
             trial_chi2, coefficients = fit(np.column_stack([current, optical[j]]))
             if coefficients[-1] <= 0:
@@ -403,13 +488,25 @@ def search_elements(
         chosen.append(best[1])
         chi2 = best[0]
 
-    if chosen:
-        _, coefficients = fit(np.column_stack([base] + [optical[i] for i in chosen]))
-        for step, k in zip(result.steps, coefficients[base.shape[1] :]):
-            step.amount = float(k)
     result.reduced_chi2_end = chi2 / (n_bins - base.shape[1] - len(chosen))
     result.chi2_end = chi2
+    if chosen:
+        columns = [optical[i] for i in chosen]
+        _, coefficients = fit(np.column_stack([base] + columns))
+        scale = max(1.0, result.reduced_chi2_end)
+        for index, (step, k) in enumerate(
+            zip(result.steps, coefficients[base.shape[1] :])
+        ):
+            step.amount = float(k)
+            others = columns[:index] + columns[index + 1 :]
+            without, _ = fit(np.column_stack([base] + others))
+            step.significance = float(np.sqrt(max(without - chi2, 0.0) / scale))
     return result
+
+
+def _element(name: str) -> str:
+    """The element of an element or isotope name: ``'Ag-109'`` gives ``'Ag'``."""
+    return str(name).split("-")[0]
 
 
 def _search_with_floor(
@@ -632,6 +729,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="The flight path the runs were converted to energy with, in metres "
         "(default: the one saved with each segmentation).",
     )
+    parser.add_argument(
+        "--known",
+        nargs="+",
+        default=[],
+        metavar="ELEMENT",
+        help="Elements or isotopes (Ag-109) known to be in the sample: they are "
+        "fitted first, and the search looks for others.",
+    )
     parser.add_argument("--sigma", type=float, default=DEFAULT_SIGMA)
     parser.add_argument("--max-elements", type=int, default=DEFAULT_MAX_ELEMENTS)
     parser.add_argument(
@@ -650,7 +755,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         parser.error("give one --flight-path, or one per segmentation file")
 
-    templates_of = GridTemplates(args.candidates)
+    templates_of = GridTemplates(args.candidates, extra=args.known)
 
     results = {}
     for index, path in enumerate(args.segmentation):
@@ -682,6 +787,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sigma=args.sigma,
                 max_elements=args.max_elements,
                 floor=args.floor,
+                known=args.known,
             )
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: {path}: {exc}", file=sys.stderr)

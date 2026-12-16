@@ -215,6 +215,9 @@ class NRTIAnalysis:
         fit_isotopes: Whether to check, for each element the fit finds,
             whether its isotopes are in their natural proportions (see
             :mod:`nrti_analysis.analysis.isotopes`).
+        fit_known: Elements or isotopes (``"Ag-109"``) known to be in the
+            sample. The fit puts them in first and then looks for others,
+            and gives the significance of each.
 
     **Other**
 
@@ -284,6 +287,7 @@ class NRTIAnalysis:
     fit_tentative_fraction: float = DEFAULT_TENTATIVE_FRACTION
     fit_floor: bool = DEFAULT_FLOOR
     fit_isotopes: bool = False
+    fit_known: Sequence[str] = ()
 
     verbose: bool = False
 
@@ -548,6 +552,7 @@ class NRTIAnalysis:
             mismatch_chi2=self.fit_mismatch_chi2,
             tentative_fraction=self.fit_tentative_fraction,
             floor=self.fit_floor,
+            known=tuple(self.fit_known),
         )
         if self.fit_isotopes:
             found = self._check_isotopes(result, found, templates)
@@ -651,6 +656,7 @@ class NRTIAnalysis:
             if with_cnn_classes and self.cnn_model is not None:
                 classes = self._model(result.instrument)[1]
                 candidates = list(dict.fromkeys(candidates + list(classes)))
+        candidates = list(dict.fromkeys(candidates + list(self.fit_known)))
         key = (
             "templates",
             edges.tobytes(),
