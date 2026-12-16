@@ -7,12 +7,21 @@ one-dimensional convolutional network. It needs PyTorch and safetensors
 
 ## The network
 
-The network has three convolutional blocks, an average pooling that keeps
-it from depending on exactly where a resonance sits, and a small dense head.
-It reads the spectrum divided by its median, so only its shape is used, on
-the energy bins it was trained on. A run must therefore be binned the same
-way, and it is moved onto the calibrated energy axis first when the
+The network reads the spectrum divided by its median, so only its shape is
+used, on the energy bins it was trained on. A run must therefore be binned
+the same way, and it is moved onto the calibrated energy axis first when the
 calibration was run.
+
+Four convolutional blocks turn each bin into features that describe the
+spectrum around it, such as the edge or the bottom of a dip. The network is
+then told where each element's dips are: each element has two templates,
+its own optical depth at a thin and a thick sample with the smooth trend
+taken off, made from the ENDF cross-sections on the network's bins. The
+features are averaged under each template, weighted by the depth of its
+dips, and one small dense head, shared by every element, turns those
+averages and the average over the whole spectrum into that element's
+probability. The head only has to learn what dips look like, not where each
+element's are, so what it learns on one element helps with the others.
 
 The networks are trained on spectra made from the ENDF cross-sections, with
 random thicknesses, counting noise and mixtures (see
@@ -27,6 +36,17 @@ trained on is either missed or reported as one it knows. Use the
 A network is also trained for one instrument's resolution and one set of
 energy bins, which are saved with it. A run from another instrument gives a
 warning, and a run binned differently is refused.
+
+## The shipped network
+
+The package includes one network, `default` (`cnn_model="default"`, or
+`--cnn-model default`): an ensemble of 3 networks for 40 elements, trained
+for nGEM runs binned on the 1246 bins from 1 to 500 eV with
+`train_network`'s defaults. The elements are Ag, As, Au, Br, Cd, Co, Cs,
+Cu, Dy, Er, Eu, Fe, Gd, Hf, Hg, I, In, Ir, La, Lu, Mn, Mo, Nb, Nd, Ni, Os,
+Pd, Pt, Re, Rh, Sb, Sm, Sn, Ta, Tl, Tm, W, Yb, Zn and Zr. For other
+elements or another binning, train a network (see
+[Training a network](#training-a-network)).
 
 ## The answer
 
@@ -105,32 +125,36 @@ network.save("cnn.safetensors")
 The training spectra are made on the run's bins, with the instrument's
 resolution and the run's flux for the counting noise:
 
-- Every combination of up to `max_elements` (2) of the elements gets
-  `n_samples` (50) spectra. Each element's areal density is drawn
-  log-uniformly from the thinnest sample that is `detect_sigma` (5σ) from
-  flat at the highest counts, to the thickest whose median transmission is
-  5 %, at most $10^4$ times the thinnest and `max_density` (0.3 atoms per
-  barn).
+- Each network gets `per_element` (275) spectra per element. Each spectrum
+  holds each element with the same chance, `mean_elements` (2) of them on
+  average and at most `max_elements` (4); a spectrum can hold none. Each
+  element's areal density is drawn log-uniformly from the thinnest sample
+  that is `detect_sigma` (5σ) from flat at the highest counts, to the
+  thickest whose median transmission is 5 %, at most $10^4$ times the
+  thinnest and `max_density` (0.3 atoms per barn).
 - An element is labelled present only when its own absorption is
   `detect_sigma` from flat at that spectrum's counts, which are drawn
   log-uniformly over `count_range` (300 to 300 000 per bin).
 - With `augment` (on), each spectrum also gets an energy-scale error of up
   to 0.5 %, a resolution width of 0.8 to 1.25 times the instrument's, a flat
   background of up to 5 % and a baseline wave of up to 1 %.
-- `ensemble` (5) networks are trained, each on its own spectra from its own
-  starting weights, and their probabilities are averaged.
-- With `false_positive_rate` (`--false-positive-rate`), each element's
-  threshold is set so that it is called in that share of held-out synthetic
-  spectra without it, and saved with the network. Without it, 0.5 is used.
+- `ensemble` (3) networks are trained for `epochs` (10) passes, each on its
+  own spectra from its own starting weights, and their probabilities are
+  averaged. Each element's spectra with it are weighted by how rare they
+  are (`balance`).
+- Each element's threshold is set so that it is called in
+  `false_positive_rate` (2 %) of held-out synthetic spectra without it, and
+  saved with the network.
 
-The time grows with the number of combinations: $n$ elements give
-$n(n+1)/2$ combinations of up to two. Run `nrti-train-cnn --help` for every
-option.
+The time grows in proportion to the number of elements: 40 elements take
+about 45 minutes on a laptop's CPU. `layout="full"` (`--layout full`)
+trains the older network without templates, whose dense head learns where
+each element's dips are. Run `nrti-train-cnn --help` for every option.
 
 ## Model files
 
 A network is a `.safetensors` file. It holds the weights, the classes, the
-settings needed to rebuild the network, how it reads a spectrum, its
+settings needed to rebuild the network (with its elements' templates), how it reads a spectrum, its
 thresholds, its instrument and energy bins, and the training settings. Unlike a pickled PyTorch checkpoint, loading it cannot run
 code. See {mod}`~nrti_analysis.analysis.cnn` for loading one and predicting
 with it directly.

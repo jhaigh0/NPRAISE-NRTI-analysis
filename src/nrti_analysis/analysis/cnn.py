@@ -40,6 +40,9 @@ MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 # The kinds of features a network can be trained on, see _features.
 FEATURES = ("ratio", "depth")
 
+# The layouts of the network, see build_model.
+LAYOUTS = ("full", "halved", "template")
+
 # The smallest transmission, relative to the level of the spectrum, that
 # the optical depth is taken of. Black resonances and empty bins would
 # otherwise give an infinite or noise-dominated depth.
@@ -86,17 +89,28 @@ def build_model(
     pool: int = 64,
     multilabel: bool = False,
     features: str = "ratio",
+    layout: str = "full",
+    templates: np.ndarray | None = None,
+    template_kinds: int = 2,
 ):
     """Build the network.
 
-    The network is three convolutional blocks followed by an average
-    pooling and a linear layer. The pooling keeps the network from
-    depending on exactly where in the spectrum a resonance sits, which
-    is the main nuisance parameter of the measurement.
+    With the ``'full'`` and ``'halved'`` layouts, the network is three
+    convolutional blocks followed by an average pooling and a linear layer
+    with one output per element. The pooling keeps the network from
+    depending on exactly where in the spectrum a resonance sits, which is
+    the main nuisance parameter of the measurement. A larger pool keeps
+    more of the positional information, at the cost of more parameters in
+    the head.
 
-    A larger pool keeps more of the positional information, at the cost
-    of more parameters in the head. A pool of 64 was the best of the
-    values tried.
+    With the ``'template'`` layout, the convolutional blocks are followed
+    by a pooling per element: the features are averaged under that
+    element's dips, weighted by its template (its own optical depth, see
+    :func:`~nrti_analysis.analysis.training.element_templates`). One small
+    head, shared by every element, turns those averages and the average
+    over the whole spectrum into the element's output. The network is told
+    where each element's dips are rather than learning it, so it needs
+    fewer weights and learns from every element at once.
 
     Args:
         n_classes: How many elements there are.
@@ -109,50 +123,71 @@ def build_model(
         features: The kind of features the network reads, see
             :func:`_features`. It is kept with the network, so that a
             saved network is always given the features it was trained on.
+        layout: ``'full'`` keeps every bin through the three blocks;
+            ``'halved'`` halves the bins after each of the first two (by a
+            max pooling), which takes about half the time; ``'template'``
+            pools per element (see above).
+        templates: For the ``'template'`` layout, each element's templates
+            on the network's bins: an array of shape (``n_classes``,
+            kinds, ``n_features``). Left out, they are zeros, to be loaded
+            with the weights.
+        template_kinds: The templates per element when ``templates`` is
+            left out.
 
     Returns:
         The network, ready to be trained.
+
+    Raises:
+        ValueError: If a setting is not known, or the templates do not
+            match the classes and bins.
     """
     import torch
     from torch import nn
 
     class Block(nn.Module):
-        """A convolution, a normalisation and an activation."""
+        """A convolution, a normalisation and an activation, with an optional skip."""
 
-        def __init__(self, in_channels: int, out_channels: int):
+        def __init__(
+            self,
+            in_channels: int,
+            out_channels: int,
+            dilation: int = 1,
+            residual: bool = False,
+        ):
             super().__init__()
             self.layers = nn.Sequential(
-                nn.Conv1d(in_channels, out_channels, 7, padding=3),
+                nn.Conv1d(
+                    in_channels,
+                    out_channels,
+                    7,
+                    padding=3 * dilation,
+                    dilation=dilation,
+                ),
                 nn.BatchNorm1d(out_channels),
                 nn.ReLU(),
             )
+            self.skip = None
+            if residual:
+                self.skip = (
+                    nn.Identity()
+                    if in_channels == out_channels
+                    else nn.Conv1d(in_channels, out_channels, 1)
+                )
 
         def forward(self, x):
-            return self.layers(x)
+            y = self.layers(x)
+            return y if self.skip is None else y + self.skip(x)
 
-    class SpectrumCNN(nn.Module):
-        """A 1D CNN for neutron spectra.
+    class Standardised(nn.Module):
+        """A network whose features are standardised inside it.
 
-        The standardisation of the features is part of the network, so
-        that the same normalisation is used when the network is
-        trained and when it is used to predict.
+        The standardisation is part of the network, so that the same
+        normalisation is used when the network is trained and when it is
+        used to predict.
         """
 
         def __init__(self):
             super().__init__()
-            self.features = nn.Sequential(
-                Block(1, 32),
-                Block(32, 64),
-                Block(64, 128),
-            )
-            self.pool = nn.AdaptiveAvgPool1d(pool)
-            self.head = nn.Sequential(
-                nn.Flatten(),
-                nn.Linear(128 * pool, 128),
-                nn.ReLU(),
-                nn.Dropout(0.3),
-                nn.Linear(128, n_classes),
-            )
             self.register_buffer("mean", torch.zeros(1, n_features))
             self.register_buffer("scale", torch.ones(1, n_features))
 
@@ -166,13 +201,100 @@ def build_model(
             self.mean.copy_(mean.reshape(1, -1))
             self.scale.copy_(scale.reshape(1, -1))
 
-        def forward(self, x):
-            x = (x - self.mean) / self.scale
-            x = self.features(x.unsqueeze(1))
-            x = self.pool(x)
-            return self.head(x)
+        def standardise(self, x):
+            return ((x - self.mean) / self.scale).unsqueeze(1)
 
-    model = SpectrumCNN()
+    class SpectrumCNN(Standardised):
+        """A 1D CNN for neutron spectra."""
+
+        def __init__(self):
+            super().__init__()
+            halve = layout == "halved"
+            self.features = nn.Sequential(
+                Block(1, 32),
+                *([nn.MaxPool1d(2)] if halve else []),
+                Block(32, 64),
+                *([nn.MaxPool1d(2)] if halve else []),
+                Block(64, 128),
+            )
+            self.pool = nn.AdaptiveAvgPool1d(pool)
+            self.head = nn.Sequential(
+                nn.Flatten(),
+                nn.Linear(128 * pool, 128),
+                nn.ReLU(),
+                nn.Dropout(0.3),
+                nn.Linear(128, n_classes),
+            )
+
+        def forward(self, x):
+            return self.head(self.pool(self.features(self.standardise(x))))
+
+    class TemplateCNN(Standardised):
+        """A 1D CNN that pools its features under each element's dips."""
+
+        CHANNELS = 64
+
+        def __init__(self, kinds: int):
+            super().__init__()
+            c = self.CHANNELS
+            # the dilations widen what each feature sees without more bins lost
+            self.features = nn.Sequential(
+                Block(1, 32),
+                nn.MaxPool1d(2),
+                Block(32, c, residual=True),
+                Block(c, c, dilation=2, residual=True),
+                Block(c, c, dilation=4, residual=True),
+            )
+            self.register_buffer(
+                "weights", torch.zeros(n_classes, kinds, n_features // 2)
+            )
+            self.head = nn.Sequential(
+                nn.Linear(c * (kinds + 1), 128),
+                nn.ReLU(),
+                nn.Dropout(0.3),
+                nn.Linear(128, 1),
+            )
+            self.bias = nn.Parameter(torch.zeros(n_classes))
+
+        def set_templates(self, templates):
+            """Set the templates the features are pooled with.
+
+            Args:
+                templates: Each element's templates on the network's bins,
+                    of shape (classes, kinds, bins); only their positive
+                    part is used.
+            """
+            t = torch.as_tensor(np.asarray(templates), dtype=torch.float32)
+            # to the bins left after the first pooling, then to weights summing to 1
+            t = nn.functional.avg_pool1d(t, 2).clamp(min=0.0)
+            self.weights.copy_(t / t.sum(dim=-1, keepdim=True).clamp(min=1.0e-8))
+
+        def forward(self, x):
+            h = self.features(self.standardise(x))
+            under = torch.einsum("bcn,jkn->bjkc", h, self.weights)
+            batch, classes = under.shape[:2]
+            overall = h.mean(dim=-1)[:, None, :].expand(batch, classes, -1)
+            z = torch.cat([under.reshape(batch, classes, -1), overall], dim=-1)
+            return self.head(z).squeeze(-1) + self.bias
+
+    if layout not in LAYOUTS:
+        raise ValueError(f"The layout must be one of {LAYOUTS}, not '{layout}'.")
+    if layout == "template":
+        if templates is not None:
+            shape = np.shape(templates)
+            if len(shape) != 3 or shape[0] != n_classes or shape[2] != n_features:
+                raise ValueError(
+                    f"The templates have shape {shape}, not ({n_classes}, kinds, "
+                    f"{n_features})."
+                )
+            template_kinds = shape[1]
+        model = TemplateCNN(template_kinds)
+        if templates is not None:
+            model.set_templates(templates)
+    else:
+        model = SpectrumCNN()
+    model.layout = layout
+    model.pool_size = int(pool)
     model.multilabel = bool(multilabel)
     if features not in FEATURES:
         raise ValueError(f"The features must be one of {FEATURES}, not '{features}'.")
@@ -229,7 +351,8 @@ def save_model(
     header = {
         "format": MODEL_FORMAT,
         "classes": [str(name) for name in classes],
-        "pool": int(first.pool.output_size),
+        "pool": int(first.pool_size),
+        "layout": first.layout,
         "n_features": int(first.mean.shape[-1]),
         "multilabel": bool(getattr(first, "multilabel", False)),
         "features": getattr(first, "feature_kind", "ratio"),
@@ -238,6 +361,8 @@ def save_model(
         "instrument": instrument or get_instrument().name,
         "metadata": dict(metadata or {}),
     }
+    if first.layout == "template":
+        header["template_kinds"] = int(first.weights.shape[1])
     if thresholds is not None:
         values = [float(t) for t in np.ravel(thresholds)]
         if len(values) != len(classes):
@@ -335,6 +460,8 @@ def load_model(path: str | Path):
             multilabel=header.get("multilabel", False),
             # networks saved before the choice existed were trained on ratios
             features=header.get("features", "ratio"),
+            layout=header.get("layout", "full"),
+            template_kinds=header.get("template_kinds", 2),
         )
         model.load_state_dict(state_dict)
         model.eval()

@@ -334,6 +334,8 @@ class SynthesisResult:
         brightness: The brightness of each spectrum.
         background: The background of each spectrum, as a fraction of
             the signal.
+        transmission: The transmission of each spectrum as the instrument
+            sees it, before the background and the noise.
     """
 
     spectra: np.ndarray
@@ -343,6 +345,7 @@ class SynthesisResult:
     counts: np.ndarray = field(default_factory=lambda: np.zeros(0))
     brightness: np.ndarray = field(default_factory=lambda: np.zeros(0))
     background: np.ndarray = field(default_factory=lambda: np.zeros(0))
+    transmission: np.ndarray | None = None
 
 
 def load_flux(path: str | Path | np.ndarray, centres: np.ndarray) -> np.ndarray:
@@ -1136,6 +1139,81 @@ class SyntheticGenerator:
             counts=counts,
             brightness=brightness,
             background=background,
+            transmission=transmission,
+        )
+
+    def generate_parts(
+        self,
+        symbols: Sequence[str],
+        parts: np.ndarray,
+        *,
+        seed: int | None = None,
+    ) -> SynthesisResult:
+        """Generate one spectrum per row of areal densities.
+
+        Unlike :meth:`generate_mixture`, every spectrum has its own areal
+        density of each element. The count level, brightness and
+        background are drawn per spectrum as there.
+
+        Args:
+            symbols: The elements, possibly none (a sample without
+                resonances).
+            parts: The areal density of each element, in atoms per barn,
+                one row per spectrum and one column per element.
+            seed: The seed of the random number generator.
+
+        Returns:
+            The generated spectra and the parameters they were made with.
+
+        Raises:
+            ValueError: If ``parts`` does not have one column per element,
+                or an element is not known.
+        """
+        symbols = list(symbols)
+        parts = np.asarray(parts, dtype=float)
+        if parts.ndim == 1:
+            parts = parts[None, :]
+        if parts.ndim != 2 or parts.shape[1] != len(symbols):
+            raise ValueError(
+                f"The densities have shape {parts.shape}, not one column per element "
+                f"({len(symbols)})."
+            )
+        if np.any(parts < 0.0):
+            raise ValueError("The areal densities cannot be negative.")
+        for symbol in symbols:
+            if symbol not in self.brightness:
+                raise ValueError(f"'{symbol}' is not one of the generator's elements.")
+        rng = np.random.default_rng(seed)
+        _, counts, brightness, background = self._draw(rng, parts.shape[0], 1.0)
+        if not symbols:
+            transmission = np.ones((parts.shape[0], self.centres.size))
+            base = np.full(
+                parts.shape[0], float(np.median(list(self.brightness.values())))
+            )
+        else:
+            if self.config.augmented:
+                transmission = self._augment(symbols, parts, rng)
+            else:
+                transmission = np.atleast_2d(self.transmission(symbols, parts))
+            own = np.asarray([self.brightness[s] for s in symbols])
+            total = parts.sum(axis=1)
+            base = np.where(
+                total > 0.0,
+                parts @ own / np.where(total > 0.0, total, 1.0),
+                float(np.median(own)),
+            )
+        spectra = self._measure(
+            transmission, base * brightness, counts, background, rng
+        )
+        return SynthesisResult(
+            spectra=spectra,
+            x_bins=self.edges,
+            symbol="+".join(symbols),
+            densities=parts.sum(axis=1),
+            counts=counts,
+            brightness=brightness,
+            background=background,
+            transmission=transmission,
         )
 
 

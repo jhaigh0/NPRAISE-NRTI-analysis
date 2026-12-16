@@ -226,6 +226,18 @@ class MixtureDatasetTests(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
+    def test_the_templates_hold_each_element_s_dips(self):
+        from nrti_analysis.analysis.training import element_templates
+
+        templates = element_templates(self.generator, ["Ag", "Au"])
+        self.assertEqual(templates.shape, (2, 2, self.generator.centres.size))
+        for symbol, element in zip(["Ag", "Au"], templates):
+            thick = self.generator.transmission([symbol], [1.0e-2])
+            # the template peaks where the element's transmission dips
+            self.assertEqual(np.argmax(element[1]), np.argmin(thick))
+            # a thicker sample has deeper dips
+            self.assertGreater(element[1].max(), element[0].max())
+
     def test_every_combination_gets_its_spectra(self):
         from nrti_analysis.analysis.training import build_mixture_dataset
 
@@ -680,7 +692,7 @@ class TrainNetworkTests(unittest.TestCase):
             cls.edges,
             ["Au", "Ag"],
             flux=np.full(64, 1000.0),
-            n_samples=4,
+            per_element=4,
             ensemble=2,
             epochs=2,
             pool=8,
@@ -716,6 +728,39 @@ class TrainNetworkTests(unittest.TestCase):
             train_network(self.edges, ["Ag"], ensemble=0)
         with self.assertRaises(ValueError):
             train_network(self.edges, [])
+
+    def test_it_has_the_template_layout_with_its_templates(self):
+        member = self.network.model.members[0]
+        self.assertEqual(member.layout, "template")
+        weights = member.weights.numpy()
+        self.assertEqual(weights.shape, (2, 2, 32))
+        np.testing.assert_allclose(weights.sum(axis=-1), 1.0, rtol=1.0e-5)
+
+    def test_the_templates_survive_saving(self):
+        spectra = np.random.default_rng(0).uniform(0.5, 1.0, size=(4, 64))
+        _, before = predict(self.network.model, spectra, self.network.classes)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.network.save(Path(tmp) / "cnn.safetensors")
+            loaded, _ = load_model(path)
+            header = _header(path)
+        _, after = predict(loaded, spectra, self.network.classes)
+        self.assertEqual(header["layout"], "template")
+        self.assertEqual(header["template_kinds"], 2)
+        np.testing.assert_allclose(after, before, atol=1.0e-6)
+
+    def test_the_template_layout_needs_templates_of_the_right_shape(self):
+        from nrti_analysis.analysis.training import train
+
+        with self.assertRaisesRegex(ValueError, "templates"):
+            build_model(2, 64, layout="template", templates=np.ones((3, 2, 64)))
+        with self.assertRaisesRegex(ValueError, "templates"):
+            train(
+                np.ones((4, 64)),
+                np.zeros((4, 2)),
+                classes=["Ag", "Au"],
+                layout="template",
+                verbose=False,
+            )
 
     def test_training_without_a_test_set_gives_the_loss(self):
         from nrti_analysis.analysis.training import train
@@ -756,7 +801,7 @@ class TrainCommandTests(unittest.TestCase):
                         "--segmentation", str(segmentation),
                         "--elements", "Au",
                         "--output", str(output),
-                        "--n-samples", "4",
+                        "--per-element", "4",
                         "--ensemble", "1",
                         "--epochs", "1",
                     ]
