@@ -67,6 +67,17 @@ CNN: Gd+Ta (Ta 0.78±0.14, Gd 0.53±0.07, Mn 0.13±0.04)
 A large spread means the networks disagree, so the call is less certain.
 The summary lists the `cnn_top` (3) most likely elements.
 
+To check particular elements, give them as `cnn_test`
+(`nrti-classify --cnn-test Cu Tm`). Their probabilities are reported
+whatever they are, marked *not seen* when below their threshold:
+
+```text
+CNN: Au+In (Au 1.00, In 0.94±0.05, La 0.85±0.09; tested Cu 0.25±0.17 (not seen), Tm 0.41±0.14 (not seen))
+```
+
+Only the network's own classes can be tested. In Python, they are in
+`section["cnn"]["tested"]`.
+
 ## Layers
 
 Transmissions of layers multiply. So when a section is another section with
