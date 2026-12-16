@@ -3,25 +3,29 @@
 The network is trained on synthetic spectra made from the ENDF
 cross-sections on the run's own energy bins, with its instrument's
 resolution and its flux (:meth:`SyntheticGenerator.from_grid
-<nrti_analysis.analysis.synthesize.SyntheticGenerator.from_grid>`). Every
-combination of up to ``max_elements`` of the chosen elements gets
-``n_samples`` spectra, each element at an areal density drawn
-log-uniformly over the range in which it is visible. An element is labelled
-present only when its own absorption is ``detect_sigma`` from flat at the
-spectrum's counts, so an output means "detectably present". Each output is
-a yes/no for one element (a sigmoid), so a spectrum can be called several
-elements or ``none``.
+<nrti_analysis.analysis.synthesize.SyntheticGenerator.from_grid>`). There
+are ``per_element`` spectra per element; each holds each element with the
+same chance, ``mean_elements`` of them on average and at most
+``max_elements`` (:func:`build_sampled_dataset`), each at an areal density
+drawn log-uniformly over the range in which it is visible. An element is
+labelled present only when its own absorption is ``detect_sigma`` from flat
+at the spectrum's counts, so an output means "detectably present". Each
+output is a yes/no for one element (a sigmoid), so a spectrum can be called
+several elements or ``none``.
 
 With ``augment``, each spectrum also gets an energy-scale error, a resolution
 width, a flat background and a slow baseline wave drawn from
 :data:`AUGMENTATION`, which the measured spectra have and the model leaves
 out.
 
-An ensemble of several networks, each trained on its own synthetic spectra
-from its own starting weights, averages their probabilities. With
-``false_positive_rate``, a threshold per element is set on held-out
-synthetic spectra (:func:`calibrate_thresholds`) and saved with the
-network.
+By default the network has the template layout (see
+:func:`~nrti_analysis.analysis.cnn.build_model`), with its elements'
+templates (:func:`element_templates`) saved in it. An ensemble of several
+networks, each trained on its own synthetic spectra from its own starting
+weights, averages their probabilities. A threshold per element is set on
+held-out synthetic spectra (:func:`calibrate_thresholds`) so that it is
+called falsely in ``false_positive_rate`` of the spectra without it, and
+saved with the network.
 
 Needs PyTorch and safetensors.
 
@@ -59,6 +63,8 @@ import numpy as np
 
 from nrti_analysis.analysis.cnn import (
     FEATURES,
+    LAYOUTS,
+    MIN_RELATIVE_TRANSMISSION,
     Ensemble,
     _features,
     build_model,
@@ -74,7 +80,9 @@ __all__ = [
     "TrainedNetwork",
     "build_dataset",
     "build_mixture_dataset",
+    "build_sampled_dataset",
     "calibrate_thresholds",
+    "element_templates",
     "main",
     "train",
     "train_network",
@@ -141,10 +149,13 @@ def train_network(
     flux: str | Path | np.ndarray | None = None,
     instrument: str | Instrument | None = None,
     flight_path: float | None = None,
-    max_elements: int = 2,
-    n_samples: int = 50,
-    ensemble: int = 5,
-    epochs: int = 30,
+    per_element: int = 275,
+    mean_elements: float = 2.0,
+    max_elements: int = 4,
+    ensemble: int = 3,
+    epochs: int = 10,
+    layout: str = "template",
+    balance: bool = True,
     augment: bool = True,
     count_range: tuple[float, float] = TRAINING_COUNT_RANGE,
     detect_sigma: float = 5.0,
@@ -152,7 +163,7 @@ def train_network(
     features: str = "ratio",
     pool: int = 64,
     seed: int = 0,
-    false_positive_rate: float | None = None,
+    false_positive_rate: float | None = 0.02,
     verbose: bool = True,
 ) -> TrainedNetwork:
     """Train a network to find ``elements`` in spectra binned like ``x_bins``.
@@ -168,10 +179,16 @@ def train_network(
             :data:`nrti_analysis.instrument.DEFAULT`.
         flight_path: The flight path the runs' energies were converted with,
             in metres. By default the instrument's.
+        per_element: The training spectra per network, per element.
+        mean_elements: The mean number of elements in a training spectrum
+            (at most half the elements).
         max_elements: The most elements in one training spectrum.
-        n_samples: The spectra per combination of elements.
         ensemble: How many networks to train and average.
         epochs: The passes through the training set.
+        layout: The layout of the networks (see
+            :func:`~nrti_analysis.analysis.cnn.build_model`).
+        balance: Whether to weight each element's spectra with it by how
+            rare they are (see :func:`train`).
         augment: Whether to add the measurement effects of
             :data:`AUGMENTATION`.
         count_range: The counts per bin of the synthetic sample runs.
@@ -180,11 +197,12 @@ def train_network(
         max_density: The thickest sample of any element, in atoms per barn.
         features: What the network reads (see
             :data:`~nrti_analysis.analysis.cnn.FEATURES`).
-        pool: How many bins the pooling leaves.
+        pool: How many bins the pooling leaves (not with the template
+            layout).
         seed: The seed of the random number generators.
-        false_positive_rate: When given, a threshold is set per element so
-            that it is called in this share of the held-out synthetic spectra
-            without it.
+        false_positive_rate: A threshold is set per element so that it is
+            called in this share of the held-out synthetic spectra without
+            it. None leaves the thresholds out (0.5 is then used).
         verbose: Whether to print the progress.
 
     Returns:
@@ -195,10 +213,14 @@ def train_network(
             seen below ``max_density``.
         ImportError: If PyTorch is not installed.
     """
-    import torch  # noqa: F401 - checked before the templates are built
+    import torch  # noqa: F401 - checked before the spectra are made
 
     if ensemble < 1:
         raise ValueError(f"ensemble must be at least 1, but it is {ensemble}.")
+    if per_element < 1:
+        raise ValueError(f"per_element must be at least 1, but it is {per_element}.")
+    if layout not in LAYOUTS:
+        raise ValueError(f"The layout must be one of {LAYOUTS}, not '{layout}'.")
     classes = sorted(dict.fromkeys(elements))
     if not classes:
         raise ValueError("No elements to train on.")
@@ -215,12 +237,20 @@ def train_network(
     generator = SyntheticGenerator.from_grid(
         edges, classes, config=config, flux=instrument.flux if flux is None else flux
     )
+    # an element in every spectrum could not be learnt to be absent
+    mean = min(mean_elements, len(classes) / 2.0)
+    templates = None
+    if layout == "template":
+        templates = element_templates(
+            generator, classes, detect_sigma=detect_sigma, max_density=max_density
+        )
 
     def dataset(data_seed: int):
-        return build_mixture_dataset(
+        return build_sampled_dataset(
             generator,
             classes,
-            n_samples=n_samples,
+            per_element * len(classes),
+            mean_elements=mean,
             max_elements=max_elements,
             detect_sigma=detect_sigma,
             max_density=max_density,
@@ -234,7 +264,8 @@ def train_network(
         if verbose:
             print(
                 f"network {member + 1} of {ensemble}: {spectra.shape[0]} "
-                f"training spectra of {len(classes)} elements"
+                f"training spectra of {len(classes)} elements",
+                flush=True,
             )
         network, _ = train(
             spectra,
@@ -244,6 +275,9 @@ def train_network(
             pool=pool,
             classes=classes,
             features=features,
+            balance=balance,
+            layout=layout,
+            templates=templates,
             verbose=verbose,
         )
         members.append(network)
@@ -262,10 +296,13 @@ def train_network(
 
     metadata = {
         "elements": classes,
+        "per_element": per_element,
+        "mean_elements": mean,
         "max_elements": max_elements,
-        "n_samples": n_samples,
         "ensemble": ensemble,
         "epochs": epochs,
+        "layout": layout,
+        "balance": balance,
         "augment": augment,
         "count_range": list(count_range),
         "detect_sigma": detect_sigma,
@@ -277,6 +314,82 @@ def train_network(
         "false_positive_rate": false_positive_rate,
     }
     return TrainedNetwork(model, classes, instrument.name, edges, thresholds, metadata)
+
+
+def _smooth_basis(centres: np.ndarray) -> np.ndarray:
+    """Smooth terms over the bins: 1, u, u^2, u^3 in u ~ ln E, and E^-1/2."""
+    log_e = np.log(centres)
+    u = (log_e - log_e.mean()) / max(np.ptp(log_e) / 2.0, 1.0e-12)
+    slow = 1.0 / np.sqrt(centres)
+    slow = (slow - slow.mean()) / max(slow.std(), 1.0e-12)
+    return np.stack([np.ones_like(u), u, u**2, u**3, slow], axis=1)
+
+
+def _without_baseline(
+    depth: np.ndarray, basis: np.ndarray, iterations: int = 4, k: float = 1.5
+) -> np.ndarray:
+    """Each row of optical depth less a smooth baseline fitted below its dips.
+
+    The baseline is refitted to the bins whose residual is within ``k``
+    robust standard deviations above it, so the dips do not pull it up.
+    """
+    out = np.empty_like(depth)
+    for row, values in enumerate(depth):
+        kept = np.ones(values.size, dtype=bool)
+        for _ in range(iterations):
+            coefficients, *_ = np.linalg.lstsq(basis[kept], values[kept], rcond=None)
+            residual = values - basis @ coefficients
+            spread = 1.4826 * np.median(np.abs(residual - np.median(residual)))
+            kept = residual < k * spread + 1.0e-6
+            if kept.sum() < basis.shape[1]:
+                break
+        out[row] = residual
+    return out
+
+
+def element_templates(
+    generator: SyntheticGenerator,
+    symbols: Sequence[str],
+    *,
+    detect_sigma: float = 5.0,
+    max_density: float = 0.3,
+    fractions: Sequence[float] = (0.25, 0.75),
+) -> np.ndarray:
+    """Where each element's dips are, for the template network.
+
+    Each template is the optical depth of the element alone, as the
+    generator's instrument sees it, less a smooth baseline, so that only
+    its dips are left. Each element gets one template per fraction of the
+    way through its visible density range (in log density), so that a thin
+    and a thick sample, whose dips differ in shape, are both described.
+
+    Args:
+        generator: The generator of the network's bins and instrument.
+        symbols: The elements, in the order of the network's outputs.
+        detect_sigma: The significance at which an element counts as seen.
+        max_density: The thickest sample of any element, in atoms per barn.
+        fractions: Where in each element's visible range (0 to 1) its
+            templates are taken.
+
+    Returns:
+        The templates, of shape (elements, fractions, bins).
+
+    Raises:
+        ValueError: If an element cannot be seen at any density.
+    """
+    labeller = _Labeller.of(generator, symbols, detect_sigma, max_density)
+    basis = _smooth_basis(generator.centres)
+    templates = []
+    for symbol in symbols:
+        low, high = labeller.ranges[symbol]
+        densities = np.exp([low + f * (high - low) for f in fractions])
+        transmission = np.atleast_2d(
+            generator.transmission([symbol], densities[:, None])
+        )
+        ratio = transmission / np.median(transmission, axis=1, keepdims=True)
+        depth = -np.log(np.clip(ratio, MIN_RELATIVE_TRANSMISSION, None))
+        templates.append(_without_baseline(depth, basis))
+    return np.stack(templates)
 
 
 def build_dataset(
@@ -307,6 +420,82 @@ def build_dataset(
     return np.vstack(spectra), np.asarray(labels)
 
 
+class _Labeller:
+    """Draws visible densities and labels what a spectrum detectably holds.
+
+    Each element's own transmission is read from a table over its visible
+    density range, interpolated in log density, so a spectrum needs only
+    its own transmission to be resolved.
+    """
+
+    TABLE_SIZE = 48
+
+    @classmethod
+    def of(cls, generator, symbols, detect_sigma, max_density):
+        """The labeller of a generator, made once per setting."""
+        cache = generator.__dict__.setdefault("_labellers", {})
+        key = (tuple(symbols), float(detect_sigma), float(max_density))
+        if key not in cache:
+            cache[key] = cls(generator, symbols, detect_sigma, max_density)
+        return cache[key]
+
+    def __init__(self, generator, symbols, detect_sigma, max_density):
+        if detect_sigma <= 0.0:
+            raise ValueError(
+                f"detect_sigma must be positive, but it is {detect_sigma}."
+            )
+        self.generator = generator
+        self.symbols = list(symbols)
+        self.detect_sigma = detect_sigma
+        self.ranges = {}
+        self.tables = {}
+        for symbol in self.symbols:
+            found = generator.visible_density_range(
+                symbol, sigma=detect_sigma, max_density=max_density
+            )
+            if found is None:
+                raise ValueError(
+                    f"'{symbol}' cannot be seen at {detect_sigma} sigma below "
+                    f"{max_density} atoms per barn, so it cannot be trained on."
+                )
+            low, high = np.log(found)
+            grid = np.linspace(low, high, self.TABLE_SIZE)
+            table = generator.transmission([symbol], np.exp(grid)[:, None])
+            self.ranges[symbol] = (low, high)
+            self.tables[symbol] = (grid, np.log(np.clip(table, 1.0e-300, None)))
+
+    def draw(self, rng, names):
+        """Areal densities of ``names``, each log-uniform over its visible range."""
+        return np.exp([rng.uniform(*self.ranges[name]) for name in names])
+
+    def own(self, symbol, density):
+        """The transmission of ``density`` of ``symbol`` alone."""
+        grid, table = self.tables[symbol]
+        position = np.clip(
+            np.interp(np.log(density), grid, np.arange(grid.size)), 0, None
+        )
+        below = min(int(position), grid.size - 2)
+        weight = position - below
+        return np.exp((1.0 - weight) * table[below] + weight * table[below + 1])
+
+    def spectrum(self, rng, names):
+        """One spectrum of ``names`` (possibly none) and its 0/1 targets.
+
+        The targets are one per element of ``symbols``, in that order.
+        """
+        densities = self.draw(rng, names)
+        result = self.generator.generate_parts(
+            names, densities[None, :], seed=int(rng.integers(2**31))
+        )
+        target = np.zeros(len(self.symbols))
+        for name, density in zip(names, densities):
+            z = self.generator.significance(
+                self.own(name, density), result.counts[0], result.transmission[0]
+            )
+            target[self.symbols.index(name)] = float(z >= self.detect_sigma)
+        return result.spectra[0], target
+
+
 def build_mixture_dataset(
     generator: SyntheticGenerator,
     symbols: Sequence[str],
@@ -317,7 +506,7 @@ def build_mixture_dataset(
     max_density: float = 0.3,
     seed: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """A synthetic training set of single elements and mixtures.
+    """A synthetic training set of every combination of the elements.
 
     Every combination of up to ``max_elements`` elements gets ``n_samples``
     spectra. Each element of a spectrum draws its areal density
@@ -347,45 +536,90 @@ def build_mixture_dataset(
     """
     if max_elements < 1:
         raise ValueError(f"max_elements must be at least 1, but it is {max_elements}.")
-    if detect_sigma <= 0.0:
-        raise ValueError(f"detect_sigma must be positive, but it is {detect_sigma}.")
-
-    ranges = {}
-    for symbol in symbols:
-        found = generator.visible_density_range(
-            symbol, sigma=detect_sigma, max_density=max_density
-        )
-        if found is None:
-            raise ValueError(
-                f"'{symbol}' cannot be seen at {detect_sigma} sigma below "
-                f"{max_density} atoms per barn, so it cannot be trained on."
-            )
-        ranges[symbol] = np.log(found)
-
+    labeller = _Labeller.of(generator, symbols, detect_sigma, max_density)
     rng = np.random.default_rng(seed)
-    spectra: list[np.ndarray] = []
-    targets: list[np.ndarray] = []
-    for size in range(1, min(max_elements, len(symbols)) + 1):
-        for combination in itertools.combinations(range(len(symbols)), size):
-            names = [symbols[i] for i in combination]
-            for _ in range(n_samples):
-                densities = np.exp([rng.uniform(*ranges[name]) for name in names])
-                result = generator.generate_mixture(
-                    names,
-                    densities,
-                    n_samples=1,
-                    seed=int(rng.integers(2**31)),
-                    density=float(densities.sum()),
-                )
-                total = generator.transmission(names, densities)
-                target = np.zeros(len(symbols))
-                for index, name, density in zip(combination, names, densities):
-                    own = generator.transmission([name], [density])
-                    z = generator.significance(own, result.counts[0], total)
-                    target[index] = float(z >= detect_sigma)
-                spectra.append(result.spectra)
-                targets.append(target)
-    return np.vstack(spectra), np.vstack(targets)
+    rows = [
+        labeller.spectrum(rng, [symbols[i] for i in combination])
+        for size in range(1, min(max_elements, len(symbols)) + 1)
+        for combination in itertools.combinations(range(len(symbols)), size)
+        for _ in range(n_samples)
+    ]
+    return np.vstack([r[0] for r in rows]), np.vstack([r[1] for r in rows])
+
+
+def build_sampled_dataset(
+    generator: SyntheticGenerator,
+    symbols: Sequence[str],
+    n_spectra: int,
+    *,
+    mean_elements: float = 2.0,
+    max_elements: int = 4,
+    others: Sequence[str] = (),
+    mean_others: float = 0.5,
+    detect_sigma: float = 5.0,
+    max_density: float = 0.3,
+    seed: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """A synthetic training set in which each element is drawn independently.
+
+    Each spectrum holds each element with probability ``mean_elements``
+    divided by the number of elements, so the size of the set can grow in
+    proportion to the number of elements rather than with the number of
+    combinations. A spectrum drawing more than ``max_elements`` keeps a
+    random ``max_elements`` of them; one drawing none has no resonances.
+    Densities and labels are as in :func:`build_mixture_dataset`.
+
+    Elements in ``others`` are added in the same way, ``mean_others`` per
+    spectrum on average, but never labelled, so that the network learns
+    not to take their resonances for those of the elements it reports.
+
+    Args:
+        generator: The generator the spectra come from.
+        symbols: The elements to generate spectra for.
+        n_spectra: How many spectra to generate.
+        mean_elements: The mean number of elements drawn per spectrum.
+        max_elements: The most elements of ``symbols`` in one spectrum.
+        others: Elements that are drawn but never labelled. The generator
+            needs their templates.
+        mean_others: The mean number of ``others`` drawn per spectrum.
+        detect_sigma: The significance at which an element counts as present.
+        max_density: The thickest sample of any element, in atoms per barn.
+        seed: The seed of the random number generator.
+
+    Returns:
+        The spectra, and one row per spectrum of 0/1 targets, one column per
+        element of ``symbols``.
+
+    Raises:
+        ValueError: If a setting is out of range, or an element cannot be
+            seen at any density.
+    """
+    if max_elements < 1:
+        raise ValueError(f"max_elements must be at least 1, but it is {max_elements}.")
+    if not 0.0 < mean_elements <= len(symbols):
+        raise ValueError(
+            f"mean_elements must be in (0, {len(symbols)}], but it is {mean_elements}."
+        )
+    symbols = list(symbols)
+    others = [o for o in others if o not in symbols]
+    labeller = _Labeller.of(generator, symbols + others, detect_sigma, max_density)
+    rng = np.random.default_rng(seed)
+    chance = mean_elements / len(symbols)
+    other_chance = mean_others / len(others) if others else 0.0
+    rows = []
+    for _ in range(n_spectra):
+        drawn = np.flatnonzero(rng.random(len(symbols)) < chance)
+        if drawn.size > max_elements:
+            drawn = np.sort(rng.choice(drawn, max_elements, replace=False))
+        names = [symbols[i] for i in drawn]
+        if others:
+            names += [
+                others[i]
+                for i in np.flatnonzero(rng.random(len(others)) < other_chance)
+            ]
+        rows.append(labeller.spectrum(rng, names))
+    targets = np.vstack([r[1] for r in rows])[:, : len(symbols)]
+    return np.vstack([r[0] for r in rows]), targets
 
 
 def train(
@@ -404,6 +638,9 @@ def train(
     classes: Sequence[str] | None = None,
     threshold: float = 0.5,
     features: str = "ratio",
+    balance: bool = False,
+    layout: str = "full",
+    templates: np.ndarray | None = None,
 ) -> tuple[object, list[float]]:
     """Train one network.
 
@@ -432,6 +669,13 @@ def train(
             an element present, on the test set.
         features: What the network reads (see
             :data:`~nrti_analysis.analysis.cnn.FEATURES`).
+        balance: For 2D targets, whether to weight each element's positive
+            spectra by its ratio of negatives to positives, so that a rare
+            element is not pushed towards absent.
+        layout: The layout of the network (see
+            :func:`~nrti_analysis.analysis.cnn.build_model`).
+        templates: For the ``'template'`` layout, each class's templates
+            (:func:`element_templates`).
 
     Returns:
         The trained network, and after each epoch the accuracy on the test
@@ -439,8 +683,10 @@ def train(
 
     Raises:
         ValueError: If the targets are 2D but ``classes`` does not match
-            their columns.
+            their columns, or the template layout has no templates.
     """
+    if layout == "template" and templates is None:
+        raise ValueError("The template layout needs the templates of the classes.")
     import torch
     from torch import nn
 
@@ -478,13 +724,22 @@ def train(
         pool=pool,
         multilabel=multilabel,
         features=features,
+        layout=layout,
+        templates=templates,
     )
     # the features are standardised inside the network
     model.set_normalisation(x_train.mean(dim=0), x_train.std(dim=0) + 1.0e-8)
     optimiser = torch.optim.Adam(
         model.parameters(), lr=learning_rate, weight_decay=weight_decay
     )
-    loss_function = nn.BCEWithLogitsLoss() if multilabel else nn.CrossEntropyLoss()
+    if multilabel:
+        weight = None
+        if balance:
+            positives = y_train.sum(dim=0).clamp(min=1.0)
+            weight = ((len(y_train) - positives) / positives).clamp(min=1.0)
+        loss_function = nn.BCEWithLogitsLoss(pos_weight=weight)
+    else:
+        loss_function = nn.CrossEntropyLoss()
     loader = torch.utils.data.DataLoader(
         torch.utils.data.TensorDataset(x_train, y_train),
         batch_size=batch_size,
@@ -593,18 +848,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--output", required=True, type=Path, help="The .safetensors file to write."
     )
     parser.add_argument(
+        "--per-element",
+        type=int,
+        default=275,
+        help="Training spectra per network, per element.",
+    )
+    parser.add_argument(
+        "--mean-elements",
+        type=float,
+        default=2.0,
+        help="The mean number of elements in a training spectrum.",
+    )
+    parser.add_argument(
         "--max-elements",
         type=int,
-        default=2,
+        default=4,
         help="The most elements in one training spectrum.",
     )
     parser.add_argument(
-        "--n-samples", type=int, default=50, help="Spectra per combination."
+        "--ensemble", type=int, default=3, help="Networks to train and average."
+    )
+    parser.add_argument("--epochs", type=int, default=10, help="Passes per network.")
+    parser.add_argument(
+        "--layout", choices=LAYOUTS, default="template", help="The network's layout."
     )
     parser.add_argument(
-        "--ensemble", type=int, default=5, help="Networks to train and average."
+        "--balance",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Weight each element's spectra with it by how rare they are.",
     )
-    parser.add_argument("--epochs", type=int, default=30, help="Passes per network.")
     parser.add_argument(
         "--augment",
         action=argparse.BooleanOptionalAction,
@@ -638,9 +911,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--false-positive-rate",
         type=float,
-        default=None,
+        default=0.02,
         help="Set and save a threshold per element at this false-positive rate "
-        "on held-out synthetic spectra (default: none, 0.5 is used).",
+        "on held-out synthetic spectra.",
     )
     parser.add_argument("--seed", type=int, default=0, help="The random seed.")
     args = parser.parse_args(argv)
@@ -655,10 +928,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             flux=run_flux(data),
             instrument=instrument_name_of(data),
             flight_path=used_flight_path_of(data),
+            per_element=args.per_element,
+            mean_elements=args.mean_elements,
             max_elements=args.max_elements,
-            n_samples=args.n_samples,
             ensemble=args.ensemble,
             epochs=args.epochs,
+            layout=args.layout,
+            balance=args.balance,
             augment=args.augment,
             count_range=tuple(args.count_range),
             detect_sigma=args.detect_sigma,
