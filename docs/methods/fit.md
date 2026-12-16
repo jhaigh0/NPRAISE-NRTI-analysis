@@ -139,6 +139,20 @@ $\chi^2$ of the fit, so this only suits a section the known elements
 explain: where a strong element is missing from the fit, the others look
 weaker than they are.
 
+## Fitting chosen sections
+
+`fit_sections` (`--sections`) fits only the sections given, by the numbers
+the summary shows. In Python the other sections keep the fit they had, so a
+run can be fitted once and single sections then refitted with what is
+known about them, without segmenting again:
+
+```python
+result = analysis.run()
+result = analysis.with_settings(
+    fit_sections=[2], fit_known=["Au"], fit_test=["Cu"]
+).classify_fit(result)
+```
+
 ## Isotopes
 
 The isotopes of an element have their resonances at different energies, so
