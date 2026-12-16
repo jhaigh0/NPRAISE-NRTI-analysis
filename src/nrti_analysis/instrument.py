@@ -96,8 +96,8 @@ NGEM = Instrument(
 # The LumaCam event camera on INES. Its runs are saved as one image per
 # 1 us frame. The time offset was measured from the Au, Ta, In and Ag
 # resonances between 1 and 500 eV, whose shifts from ENDF grow with the
-# neutron speed as a 1 us offset makes them. The detector width is nGEM's
-# until it is measured from a LumaCam gold run.
+# neutron speed as a 1 us offset makes them. The detector width was measured
+# from the gold run with scripts/calibrate_lumacam_resolution.py (0.4 to 0.8 %).
 LUMACAM = Instrument(
     name="lumacam",
     mantid_name="LUMACAM",
@@ -105,7 +105,7 @@ LUMACAM = Instrument(
     detector_distance=0.63,
     time_bin=1.0e-6,
     moderator_pulse=400.0e-9,
-    detector_width=0.00775,
+    detector_width=0.0060,
     detector_bank="",
     flux=_ANALYSIS / "lumacam_flux.npz",
     time_offset=1.0e-6,
