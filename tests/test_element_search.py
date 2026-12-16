@@ -243,7 +243,7 @@ class KnownElementTests(unittest.TestCase):
 
     def test_a_known_element_without_templates_raises(self):
         spectrum, error = _measured({"Aa": 1.0})
-        with self.assertRaisesRegex(ValueError, "known Ee"):
+        with self.assertRaisesRegex(ValueError, "tested Ee"):
             search_elements(spectrum, error, CENTRES, _templates(), known=["Ee"])
 
     def test_the_result_names_the_known_elements(self):
@@ -252,6 +252,59 @@ class KnownElementTests(unittest.TestCase):
         plain = json.loads(json.dumps(result.to_dict()))
         self.assertEqual(plain["known"], ["Aa"])
         self.assertTrue(plain["steps"][0]["known"])
+
+
+class TestedElementTests(unittest.TestCase):
+    """Tests for search_elements with elements to test."""
+
+    def test_an_element_that_is_there_is_seen_and_one_that_is_not_is_not(self):
+        spectrum, error = _measured({"Aa": 1.0, "Cc": 0.4})
+        result = search_elements(
+            spectrum, error, CENTRES, _templates(), test=["Bb", "Cc"], search=False
+        )
+        significance = {t.element: t.significance for t in result.tested}
+        self.assertEqual(result.steps, [])
+        self.assertEqual(result.seen, ["Cc"])
+        self.assertLess(significance["Bb"], 5.0)
+        self.assertIn("tested Bb(", result.summary())
+        self.assertNotIn("none", result.summary())
+
+    def test_a_weak_element_below_the_threshold_still_gets_a_significance(self):
+        spectrum, error = _measured({"Aa": 1.0, "Cc": 0.006})
+        result = search_elements(spectrum, error, CENTRES, _templates(), test=["Cc"])
+        self.assertEqual(result.found, ["Aa"])
+        self.assertGreater(result.tested[0].significance, 1.0)
+        self.assertEqual(result.seen, [])
+        self.assertFalse(result.tested[0].in_fit)
+
+    def test_an_element_already_in_the_fit_keeps_its_significance(self):
+        spectrum, error = _measured({"Aa": 1.0})
+        result = search_elements(spectrum, error, CENTRES, _templates(), test=["Aa"])
+        self.assertTrue(result.tested[0].in_fit)
+        self.assertEqual(result.tested[0].significance, result.steps[0].significance)
+
+    def test_known_and_tested_elements_without_the_search(self):
+        spectrum, error = _measured({"Aa": 1.0, "Cc": 0.4})
+        result = search_elements(
+            spectrum,
+            error,
+            CENTRES,
+            _templates(),
+            known=["Aa"],
+            test=["Dd"],
+            search=False,
+        )
+        self.assertEqual(result.elements, ["Aa"])
+        self.assertEqual(result.seen, [])
+        self.assertTrue(result.summary().startswith("known Aa("))
+        self.assertNotIn("nothing else", result.summary())
+
+    def test_the_tested_elements_are_plain_json(self):
+        spectrum, error = _measured({"Aa": 1.0})
+        result = search_elements(spectrum, error, CENTRES, _templates(), test=["Bb"])
+        plain = json.loads(json.dumps(result.to_dict()))
+        self.assertEqual(plain["tested"][0]["element"], "Bb")
+        self.assertEqual(plain["seen"], [])
 
 
 class SearchSectionsTests(unittest.TestCase):

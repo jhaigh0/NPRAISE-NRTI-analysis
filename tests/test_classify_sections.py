@@ -105,22 +105,16 @@ class DeepestDipTests(unittest.TestCase):
 
 
 class CommandLineTests(unittest.TestCase):
-    def test_known_elements_need_the_fit(self):
-        with (
-            contextlib.redirect_stderr(io.StringIO()) as stderr,
-            self.assertRaises(SystemExit),
-        ):
-            main(
-                [
-                    "--segmentation",
-                    "a.npz",
-                    "--cnn-model",
-                    "default",
-                    "--known",
-                    "Au",
-                ]
-            )
-        self.assertIn("--known needs --fit", stderr.getvalue())
+    def test_known_and_tested_elements_need_the_fit(self):
+        for option in ("--known", "--test"):
+            with (
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit),
+            ):
+                main(
+                    ["--segmentation", "a.npz", "--cnn-model", "default", option, "Au"]
+                )
+            self.assertIn(f"{option} needs --fit", stderr.getvalue())
 
 
 if __name__ == "__main__":

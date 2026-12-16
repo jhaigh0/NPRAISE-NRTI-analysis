@@ -218,6 +218,11 @@ class NRTIAnalysis:
         fit_known: Elements or isotopes (``"Ag-109"``) known to be in the
             sample. The fit puts them in first and then looks for others,
             and gives the significance of each.
+        fit_test: Elements or isotopes to test: each is added on its own
+            to the fit of each section, and its significance is given
+            whether or not the fit would have chosen it.
+        fit_search: Whether the fit searches for elements other than the
+            known ones.
 
     **Other**
 
@@ -288,6 +293,8 @@ class NRTIAnalysis:
     fit_floor: bool = DEFAULT_FLOOR
     fit_isotopes: bool = False
     fit_known: Sequence[str] = ()
+    fit_test: Sequence[str] = ()
+    fit_search: bool = True
 
     verbose: bool = False
 
@@ -553,6 +560,8 @@ class NRTIAnalysis:
             tentative_fraction=self.fit_tentative_fraction,
             floor=self.fit_floor,
             known=tuple(self.fit_known),
+            test=tuple(self.fit_test),
+            search=self.fit_search,
         )
         if self.fit_isotopes:
             found = self._check_isotopes(result, found, templates)
@@ -656,7 +665,9 @@ class NRTIAnalysis:
             if with_cnn_classes and self.cnn_model is not None:
                 classes = self._model(result.instrument)[1]
                 candidates = list(dict.fromkeys(candidates + list(classes)))
-        candidates = list(dict.fromkeys(candidates + list(self.fit_known)))
+        candidates = list(
+            dict.fromkeys(candidates + list(self.fit_known) + list(self.fit_test))
+        )
         key = (
             "templates",
             edges.tobytes(),

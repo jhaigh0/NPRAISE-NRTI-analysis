@@ -596,6 +596,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         "they are fitted first, and the fit looks for others.",
     )
     parser.add_argument(
+        "--test",
+        nargs="+",
+        default=[],
+        metavar="ELEMENT",
+        help="With --fit, elements or isotopes to test: each is added on its own "
+        "to the fit, and its significance is given.",
+    )
+    parser.add_argument(
+        "--search",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="With --fit, search for elements other than the known ones.",
+    )
+    parser.add_argument(
         "--isotopes",
         action="store_true",
         help="With --fit, check whether the isotopes of each element found are in "
@@ -653,8 +667,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("give --cnn-model, --fit, or both")
     if args.isotopes and not args.fit:
         parser.error("--isotopes needs --fit")
-    if args.known and not args.fit:
-        parser.error("--known needs --fit")
+    for given, name in ((args.known, "--known"), (args.test, "--test")):
+        if given and not args.fit:
+            parser.error(f"{name} needs --fit")
     if args.flight_path is not None and len(args.flight_path) not in (
         1,
         len(args.segmentation),
@@ -681,7 +696,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # every element that could be seen in the run, not just the network's
     # classes: an element the network does not know would otherwise be
     # lined up with one it does, at an absurd scale
-    templates_of = GridTemplates(extra=classes + args.known)
+    templates_of = GridTemplates(extra=classes + args.known + args.test)
 
     results = {}
     scales = {}
@@ -751,6 +766,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     time_offset=offset,
                     floor=args.floor,
                     known=args.known,
+                    test=args.test,
+                    search=args.search,
                 )
             except (OSError, KeyError, ValueError) as exc:
                 print(f"Error: could not fit {path}: {exc}", file=sys.stderr)
