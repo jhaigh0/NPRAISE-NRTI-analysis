@@ -351,6 +351,35 @@ class SearchSectionsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no section 3"):
                 search_sections(path, _templates(), sections=[3])
 
+    def test_a_time_offset_is_moved_back(self):
+        from nrti_analysis.analysis.energy_calibration import (
+            DEFAULT_USED_FLIGHT_PATH,
+            recorded_energies,
+        )
+
+        offset = 2.0e-6
+        spectrum, error = _measured({"Bb": 0.8, "Cc": 0.6})
+        moved = (
+            recorded_energies(1000.0 * CENTRES, 1.0, offset, DEFAULT_USED_FLIGHT_PATH)
+            / 1000.0
+        )
+        ok = np.isfinite(moved)
+        recorded = np.interp(np.log(CENTRES), np.log(moved[ok]), spectrum[ok])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "regions.npz"
+            np.savez(
+                path,
+                spectra_samples=recorded[None, :],
+                spectra_uncertainties=error[None, :],
+                open_beam=np.array([False]),
+                region_pixels=np.array([100]),
+                x_bins=EDGES,
+            )
+            ignored = search_sections(path, _templates())[0]["fit"]
+            back = search_sections(path, _templates(), time_offset=offset)[0]["fit"]
+        self.assertEqual(sorted(back.elements), ["Bb", "Cc"])
+        self.assertLess(back.reduced_chi2_end, 0.5 * ignored.reduced_chi2_end)
+
     def test_a_shifted_energy_axis_is_moved_back(self):
         with tempfile.TemporaryDirectory() as folder:
             path = self._save(folder, scale=1.03)

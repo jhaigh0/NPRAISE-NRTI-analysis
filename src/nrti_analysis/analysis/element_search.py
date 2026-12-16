@@ -765,8 +765,9 @@ def search_sections(
         )
     if energy_scale != 1.0 or time_offset != 0.0:
         used = used_flight_path_of(data)
-        spectra = rescale(spectra, centres, energy_scale, time_offset, used)
-        errors = rescale(errors, centres, energy_scale, time_offset, used)
+        # rescale works in meV
+        spectra = rescale(spectra, 1000.0 * centres, energy_scale, time_offset, used)
+        errors = rescale(errors, 1000.0 * centres, energy_scale, time_offset, used)
     records = []
     for region, (spectrum, error) in enumerate(zip(spectra, errors)):
         record = {
@@ -895,7 +896,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     estimate = estimate_scale(
                         np.asarray(data["spectra_samples"], dtype=float),
                         np.asarray(data["spectra_uncertainties"], dtype=float),
-                        segmentation_centres(data["x_bins"]),
+                        1000.0 * segmentation_centres(data["x_bins"]),
                         templates,
                         scales=trial_scales(used),
                         used_flight_path=used,

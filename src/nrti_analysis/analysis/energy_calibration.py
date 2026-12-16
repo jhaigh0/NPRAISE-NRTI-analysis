@@ -930,7 +930,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             estimate = estimate_scale(
                 spectra,
                 errors,
-                generator.centres,
+                1000.0 * generator.centres,
                 templates,
                 scales=scales,
                 used_flight_path=used,

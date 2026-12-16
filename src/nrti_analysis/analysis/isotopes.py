@@ -360,8 +360,9 @@ def check_sections(
     centres = segmentation_centres(data["x_bins"])
     if energy_scale != 1.0 or time_offset != 0.0:
         used = used_flight_path_of(data)
-        spectra = rescale(spectra, centres, energy_scale, time_offset, used)
-        errors = rescale(errors, centres, energy_scale, time_offset, used)
+        # rescale works in meV
+        spectra = rescale(spectra, 1000.0 * centres, energy_scale, time_offset, used)
+        errors = rescale(errors, 1000.0 * centres, energy_scale, time_offset, used)
     checked = []
     for record in records:
         record = dict(record)
