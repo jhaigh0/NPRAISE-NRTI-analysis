@@ -225,6 +225,26 @@ class RunTests(unittest.TestCase):
         self.assertAlmostEqual(result.energy_scale, 1.0, delta=0.002)
         self.assertIn("scale_estimate", result.to_dict())
 
+    def test_the_fit_uses_the_instrument_it_is_given(self):
+        wide = replace(NGEM, detector_width=0.02)
+        seen = []
+
+        def record(dictionary, candidates, **settings):
+            seen.append(settings["instrument"])
+            return _fake_templates(dictionary, candidates)
+
+        with mock.patch("nrti_analysis.pipeline.candidate_templates", record):
+            NRTIAnalysis(
+                sample=self.sample,
+                empty=self.empty,
+                x_bins=X_BINS,
+                fit=True,
+                pixel_map=False,
+                instrument=wide,
+            ).run()
+        self.assertTrue(seen)
+        self.assertTrue(all(instrument == wide for instrument in seen))
+
     def test_the_steps_one_at_a_time_give_what_run_gives(self):
         analysis = NRTIAnalysis(sample=self.sample, empty=self.empty, x_bins=X_BINS)
         with mock.patch("nrti_analysis.pipeline.candidate_templates", _fake_templates):

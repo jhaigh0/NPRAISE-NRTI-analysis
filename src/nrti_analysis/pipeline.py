@@ -478,7 +478,7 @@ class NRTIAnalysis:
         """
         templates = self._templates(result, with_cnn_classes=True)
         self._say("finding the energy scale")
-        used = result.used_flight_path or get_instrument(result.instrument).flight_path
+        used = result.used_flight_path or self._instrument(result).flight_path
         estimate = segmentation_scale(
             result.arrays(),
             templates,
@@ -632,7 +632,7 @@ class NRTIAnalysis:
         self, result: AnalysisResult, elements: Sequence[str]
     ) -> IsotopeTemplates:
         """The isotopes of some elements on a run's bins, built once."""
-        instrument = get_instrument(result.instrument)
+        instrument = self._instrument(result)
         flight_path = result.used_flight_path or instrument.flight_path
         edges = np.ascontiguousarray(result.x_bins, dtype=float)
         key = (
@@ -647,6 +647,12 @@ class NRTIAnalysis:
                 edges, elements, instrument=instrument, flight_path=flight_path
             )
         return self._cache[key]
+
+    def _instrument(self, result: AnalysisResult) -> Instrument:
+        """The instrument of a run: the one given to the analysis, or the run's."""
+        if self.instrument is not None:
+            return get_instrument(self.instrument)
+        return get_instrument(result.instrument)
 
     def _say(self, *args) -> None:
         if self.verbose:
@@ -674,7 +680,7 @@ class NRTIAnalysis:
         alone, so that it does not depend on the CNN.
         """
         edges = np.ascontiguousarray(result.x_bins, dtype=float)
-        instrument = get_instrument(result.instrument)
+        instrument = self._instrument(result)
         flight_path = result.used_flight_path or instrument.flight_path
         if self.candidates is not None:
             candidates = list(self.candidates)
