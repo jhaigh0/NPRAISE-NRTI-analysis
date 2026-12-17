@@ -74,11 +74,9 @@ __all__ = [
 
 # The relative energy resolutions that are tried when fitting.
 #
-# The resolution of the instrument has been MEASURED, from the gold
-# foil standard (see `scripts/calibrate_resolution.py`), so it does not have to
-# be guessed. What is left over after the known terms - the
-# time-of-flight binning and the analysis grid - is the detector's own
-# resolution, and that is the single number that is fitted.
+# The resolution of the instrument has been MEASURED, from the widths of
+# single dips in the standards (see `scripts/measure_resolution.py`), so it
+# does not have to be guessed.
 #
 # The values here are only used when the caller asks for a search. The
 # default is the measured value, given below.
@@ -102,27 +100,17 @@ DEFAULT_BROADENINGS = (0.0, 0.002, 0.005, 0.01, 0.02, 0.03)
 # there for data from a different instrument or a different setting.
 DEFAULT_RESOLUTION_FACTORS = (1.0,)
 
-# The detector's own energy resolution, as a relative Gaussian width.
-#
-# This was measured from the gold foil standard, using the 60.2914 eV
-# resonance of gold-197, which is sharp enough for the resolution of the
-# instrument to dominate its measured width. The calibration measures
-# the TOTAL relative width of 0.850 % at 60 eV. The known terms are
-# subtracted from it in quadrature: 0.265 % from the time-of-flight
-# binning, 0.367 % from the moderator pulse, 0.207 % from the Doppler
-# broadening of the foil and 0.144 % from the analysis grid, which
-# leaves 0.674 % for the detector.
-#
-# The detector's resolution does not depend on the energy, so one number
-# describes the whole range. The default is the measured value. The
-# values tried when a search is asked for bracket it.
-DEFAULT_DETECTOR_WIDTH = 0.00674
+# The part of the resolution that is the same fraction of the energy at
+# every energy, as a relative Gaussian width: the default instrument's
+# (see :mod:`nrti_analysis.instrument`). The values tried when a search
+# is asked for bracket it.
+DEFAULT_DETECTOR_WIDTH = NGEM.detector_width
 DEFAULT_DETECTOR_WIDTHS = (
+    0.0015,
+    0.002,
+    DEFAULT_DETECTOR_WIDTH,
     0.004,
     0.006,
-    0.00674,
-    0.010,
-    0.012,
 )
 
 # The distance from the moderator to the sample, in metres, and the
@@ -131,8 +119,9 @@ DEFAULT_DETECTOR_WIDTHS = (
 DEFAULT_MODERATOR_DISTANCE = NGEM.source_distance
 DEFAULT_L2 = NGEM.detector_distance
 
-# The flight path of the instrument, in metres, and the width of a time of
-# flight bin, in seconds. These give the resolution of the measurement.
+# The flight path of the instrument, in metres, and the width of its raw
+# time-of-flight bins, in seconds (0 when the run's energy bins are its
+# only binning).
 #
 # The flight path is the distance from the moderator to the detector
 # bank. The pipeline converts the time of flight to energy by moving the
@@ -142,18 +131,10 @@ DEFAULT_L2 = NGEM.detector_distance
 DEFAULT_FLIGHT_PATH = DEFAULT_MODERATOR_DISTANCE + DEFAULT_L2
 DEFAULT_TIME_BIN = NGEM.time_bin
 
-# The width of the initial neutron pulse, in seconds.
-#
-# The neutrons that leave the spallation target are moderated in a small
-# water moderator, and the spread of their arrival times at the detector
-# is about 400 ns. This is a time uncertainty like the time-of-flight
-# binning, so it gives a relative energy resolution that grows as the
-# square root of the energy, and it is added in quadrature with the
-# binning.
-#
-# The value is the one quoted for the INES beamline of the ISIS Neutron
-# and Muon Source in Marcucci et al., Scientific Reports 15, 19344
-# (2025), which is the instrument this data was measured on.
+# The Gaussian spread of the times of flight, in seconds: the moderator
+# pulse and any other timing spread. Like the time-of-flight binning, it
+# gives a relative energy resolution that grows as the square root of the
+# energy, and it is added in quadrature with the binning.
 DEFAULT_MODERATOR_PULSE = NGEM.moderator_pulse
 
 # The width of the analysis grid, in log energy. The pipeline rebins the

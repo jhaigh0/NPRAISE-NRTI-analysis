@@ -46,11 +46,13 @@ class Instrument:
         detector_distance: The distance from the sample to the detector, in
             metres. With ``source_distance``, the geometry used to convert
             time of flight to energy when a run carries none.
-        time_bin: The width of the raw time-of-flight bins, in seconds.
-        moderator_pulse: The width of the moderator pulse, in seconds.
-        detector_width: The detector's own energy resolution, as a relative
-            Gaussian width. Measured from a gold foil with
-            ``scripts/calibrate_resolution.py``.
+        time_bin: The width of the raw time-of-flight bins, in seconds, or
+            0 when the run's own energy bins are its only binning.
+        moderator_pulse: The Gaussian spread of the times of flight, in
+            seconds: the moderator pulse and any other timing spread.
+        detector_width: The part of the energy resolution that is the
+            same fraction of the energy at every energy, as a relative
+            Gaussian width.
         detector_bank: The name of the detector bank in Mantid files, whose
             pixels make the image.
         flux: An empty-beam run of the instrument (``.npz``) whose spectrum
@@ -79,20 +81,20 @@ class Instrument:
         return self.source_distance + self.detector_distance
 
 
-# The nGEM detector on the INES beamline at ISIS. The moderator pulse is
-# the one quoted for INES (Marcucci et al., Sci. Rep. 15, 19344, 2025) and
-# the detector width was measured from the 60.29 eV resonance of gold. The
-# time offset was measured from the shifts of single dips from 1 to 480 eV
-# in five runs (Au, Ta, In, W, Hg), which grow with the neutron speed as a
-# 0.75 us offset makes them.
+# The nGEM detector on the INES beamline at ISIS. The resolution was
+# measured with scripts/measure_resolution.py from the widths of 121 single
+# dips from 2 to 330 eV in four runs (Au, Ta, In, Hg).
+# The time offset was measured from the shifts of single dips from 1 to
+# 480 eV in five runs (Au, Ta, In, W, Hg), which grow with the neutron
+# speed as a 0.75 us offset makes them.
 NGEM = Instrument(
     name="ngem",
     mantid_name="NGEM",
     source_distance=22.8,
     detector_distance=0.63,
-    time_bin=1.0e-6,
-    moderator_pulse=400.0e-9,
-    detector_width=0.00775,
+    time_bin=0.0,
+    moderator_pulse=250.0e-9,
+    detector_width=0.0020,
     detector_bank="main-detector-bank",
     flux=_ANALYSIS / "open_beam_flux.npz",
     time_offset=0.75e-6,

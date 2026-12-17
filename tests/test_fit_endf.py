@@ -22,7 +22,6 @@ from nrti_analysis.analysis.fit_endf import (
     DEFAULT_L2,
     DEFAULT_MODERATOR_DISTANCE,
     DEFAULT_MODERATOR_PULSE,
-    DEFAULT_TIME_BIN,
     ENDFfitResult,
     _atomic_mass,
     _broaden,
@@ -113,7 +112,7 @@ class SmoothingTests(unittest.TestCase):
         ranges and there are only a few of them.
         """
         energies = np.geomspace(1.0, 500.0, 20000)
-        widths = _flight_resolution(energies)
+        widths = _flight_resolution(energies, time_bin=1.0e-6)
         starts = _resolution_blocks(widths)
         self.assertGreater(len(starts), 1)
         self.assertLess(len(starts), 100)
@@ -143,7 +142,7 @@ class SmoothingTests(unittest.TestCase):
         # The width of the time-of-flight binning is the width of a
         # uniform interval, so the Gaussian of the same standard
         # deviation is narrower by the square root of twelve.
-        widths = _flight_resolution(energies, moderator_pulse=0.0)
+        widths = _flight_resolution(energies, time_bin=1.0e-6, moderator_pulse=0.0)
         starts = _resolution_blocks(widths / log_step)
         expected = np.empty_like(values)
         ends = np.append(starts[1:], energies.size)
@@ -158,6 +157,7 @@ class SmoothingTests(unittest.TestCase):
                 energies,
                 1.0,
                 log_step,
+                time_bin=1.0e-6,
                 rebin_width=0.0,
                 moderator_pulse=0.0,
             ),
@@ -181,10 +181,12 @@ class ResolutionModelTests(unittest.TestCase):
     def test_the_tof_bin_is_treated_as_a_uniform_interval(self):
         """The time-of-flight binning is a box, not a Gaussian."""
         energies = np.array([100.0])
-        width = float(_flight_resolution(energies, moderator_pulse=0.0)[0])
+        width = float(
+            _flight_resolution(energies, time_bin=1.0e-6, moderator_pulse=0.0)[0]
+        )
         # The full width of the interval in energy, relative.
         speed = np.sqrt(2.0 * 100.0 * 1.602176634e-19 / 1.67492749804e-27)
-        box = 2.0 * DEFAULT_TIME_BIN / (DEFAULT_FLIGHT_PATH / speed)
+        box = 2.0 * 1.0e-6 / (DEFAULT_FLIGHT_PATH / speed)
         self.assertAlmostEqual(width, box / np.sqrt(12.0), places=12)
 
     def test_the_flight_path_is_the_one_the_conversion_uses(self):
@@ -196,7 +198,7 @@ class ResolutionModelTests(unittest.TestCase):
     def test_the_resolution_grows_with_the_energy(self):
         """The time-of-flight binning is worse at high energy."""
         energies = np.geomspace(1.0, 500.0, 100)
-        widths = _flight_resolution(energies)
+        widths = _flight_resolution(energies, time_bin=1.0e-6)
         self.assertTrue(np.all(np.diff(widths) > 0))
 
     def test_the_moderator_pulse_is_not_divided_by_the_root_of_twelve(self):

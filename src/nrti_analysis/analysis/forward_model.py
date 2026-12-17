@@ -39,10 +39,8 @@ import numpy as np
 
 from nrti_analysis.analysis.fit_endf import (
     DEFAULT_FLIGHT_PATH,
-    DEFAULT_MODERATOR_PULSE,
     DEFAULT_REBIN_WIDTH,
     DEFAULT_SAMPLE_TEMPERATURE,
-    DEFAULT_TIME_BIN,
     _broaden_with_sigmas,
     _doppler_resolution,
     _flight_resolution,
@@ -52,6 +50,8 @@ from nrti_analysis.instrument import NGEM
 
 __all__ = [
     "FORWARD_DETECTOR_WIDTH",
+    "FORWARD_MODERATOR_PULSE",
+    "FORWARD_TIME_BIN",
     "doppler_broaden",
     "instrument_resolution",
     "log_step",
@@ -59,15 +59,10 @@ __all__ = [
     "transmission",
 ]
 
-# The relative Gaussian width of the detector, measured with this model
-# by ``scripts/calibrate_resolution.py`` from the 60.29 eV resonance of the
-# ``Gold_Id`` foil, with the time-of-flight bin held at 1 us and the
-# moderator pulse at 400 ns (569 pixels, chi-squared per degree of
-# freedom 2.29). It differs from DEFAULT_DETECTOR_WIDTH of
-# :mod:`nrti_analysis.analysis.fit_endf` (0.674 %), which was measured with
-# the resolution applied to the cross-section, and which belongs with
-# that model only.
+# The resolution of the default instrument (see :mod:`nrti_analysis.instrument`).
 FORWARD_DETECTOR_WIDTH = NGEM.detector_width
+FORWARD_TIME_BIN = NGEM.time_bin
+FORWARD_MODERATOR_PULSE = NGEM.moderator_pulse
 
 
 def log_step(energies: np.ndarray) -> float:
@@ -95,8 +90,8 @@ def instrument_resolution(
     *,
     detector_width: float = FORWARD_DETECTOR_WIDTH,
     flight_path: float = DEFAULT_FLIGHT_PATH,
-    time_bin: float = DEFAULT_TIME_BIN,
-    moderator_pulse: float = DEFAULT_MODERATOR_PULSE,
+    time_bin: float = FORWARD_TIME_BIN,
+    moderator_pulse: float = FORWARD_MODERATOR_PULSE,
     rebin_width: float = DEFAULT_REBIN_WIDTH,
 ) -> np.ndarray:
     """The relative Gaussian width of the instrument resolution.

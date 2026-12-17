@@ -328,7 +328,7 @@ class ForwardModelTests(unittest.TestCase):
         resolved = self.generator.transmission(["Au"], [density])[window]
         smoothed_first = np.exp(-density * self.generator.cross_section("Au"))[window]
         self.assertLess(smoothed_first.min(), 0.05)
-        self.assertGreater(resolved.min(), 0.2)
+        self.assertGreater(resolved.min(), 0.1)
 
     def test_the_transmission_is_between_zero_and_one(self):
         transmission = self.generator.transmission(["Ag", "Au"], [1.0e-3, 2.0e-3])

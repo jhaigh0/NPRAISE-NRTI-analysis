@@ -59,14 +59,14 @@ import numpy as np
 from nrti_analysis.analysis.dictionary import Dictionary
 from nrti_analysis.analysis.fit_endf import (
     DEFAULT_FLIGHT_PATH,
-    DEFAULT_MODERATOR_PULSE,
     DEFAULT_REBIN_WIDTH,
     DEFAULT_SAMPLE_TEMPERATURE,
-    DEFAULT_TIME_BIN,
     _broaden_with_sigmas,
 )
 from nrti_analysis.analysis.forward_model import (
     FORWARD_DETECTOR_WIDTH,
+    FORWARD_MODERATOR_PULSE,
+    FORWARD_TIME_BIN,
     doppler_broaden,
     instrument_resolution,
     log_step,
@@ -211,9 +211,9 @@ class SynthesisConfig:
     open_beam_ratio: float | None = DEFAULT_OPEN_BEAM_RATIO
     detector_width: float = FORWARD_DETECTOR_WIDTH
     flight_path: float = DEFAULT_FLIGHT_PATH
-    time_bin: float = DEFAULT_TIME_BIN
+    time_bin: float = FORWARD_TIME_BIN
     rebin_width: float = DEFAULT_REBIN_WIDTH
-    moderator_pulse: float = DEFAULT_MODERATOR_PULSE
+    moderator_pulse: float = FORWARD_MODERATOR_PULSE
     temperature: float = DEFAULT_SAMPLE_TEMPERATURE
     refinement: int | None = None
     doppler: bool = True
