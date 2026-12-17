@@ -268,10 +268,23 @@ class SyntheticGeneratorTests(unittest.TestCase):
     def test_the_correction_is_off_by_default(self):
         self.assertIsNone(SynthesisConfig().correction_window)
 
+    def _silver_with_a_missing_dip(self) -> Path:
+        """A dictionary whose Ag is ENDF's silver with a dip ENDF lacks."""
+        measured = self.generator.transmission(["Ag"], [1.0e-3])
+        measured[20:26] *= 0.7
+        dictionary = Dictionary.load(self.dictionary_path)
+        for entry in dictionary.entries:
+            if entry.name == "Ag/Ag":
+                entry.profile = measured
+        path = Path(self._tmp.name) / "silver.npz"
+        dictionary.save(path)
+        return path
+
     def test_the_correction_changes_the_transmission(self):
-        plain = SyntheticGenerator.from_dictionary(self.dictionary_path)
+        path = self._silver_with_a_missing_dip()
+        plain = SyntheticGenerator.from_dictionary(path)
         corrected = SyntheticGenerator.from_dictionary(
-            self.dictionary_path,
+            path,
             config=SynthesisConfig(correction_window=DEFAULT_CORRECTION_WINDOW),
         )
         self.assertIsNotNone(corrected._correction("Ag"))
@@ -279,9 +292,17 @@ class SyntheticGeneratorTests(unittest.TestCase):
         corrected_transmission = corrected.transmission(["Ag"], [1.0e-3])
         self.assertFalse(np.allclose(plain_transmission, corrected_transmission))
 
-    def test_the_correction_keeps_the_transmission_physical(self):
+    def test_no_correction_is_made_for_an_element_the_measurement_lacks(self):
+        # the measured Ag of the test dictionary is a box, not silver
         corrected = SyntheticGenerator.from_dictionary(
             self.dictionary_path,
+            config=SynthesisConfig(correction_window=DEFAULT_CORRECTION_WINDOW),
+        )
+        self.assertIsNone(corrected._correction("Ag"))
+
+    def test_the_correction_keeps_the_transmission_physical(self):
+        corrected = SyntheticGenerator.from_dictionary(
+            self._silver_with_a_missing_dip(),
             config=SynthesisConfig(correction_window=DEFAULT_CORRECTION_WINDOW),
         )
         for density in (1.0e-5, 1.0e-3, 1.0e-2):

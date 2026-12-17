@@ -889,7 +889,10 @@ class SyntheticGenerator:
         if fit is None:
             return None
         density, level = fit
-        if density <= 0.0 or level <= 0.0:
+        if density <= 2.0 * _FIT_DENSITY_RANGE[0] or level <= 0.0:
+            # the element is not seen in the measurement, so there is
+            # nothing to carry over, and a correction per unit of a
+            # vanishing density would be meaningless
             return None
 
         model = self.transmission([symbol], [density])
@@ -1233,6 +1236,10 @@ def _running_median(values: np.ndarray, window: int) -> np.ndarray:
     return median_filter(values, size=size, mode="reflect")
 
 
+# The areal densities, in atoms per barn, that _fit_transmission searches.
+_FIT_DENSITY_RANGE = (1.0e-9, 1.0)
+
+
 def _fit_transmission(
     measured: np.ndarray,
     model: np.ndarray | Callable[[float], np.ndarray],
@@ -1283,7 +1290,7 @@ def _fit_transmission(
         return float(np.mean((measured - level * fitted) ** 2)), level
 
     # A coarse scan finds the right basin, and a bounded search refines it.
-    grid = np.linspace(np.log(1.0e-9), np.log(1.0), 46)
+    grid = np.linspace(*np.log(_FIT_DENSITY_RANGE), 46)
     scores = [solve(value)[0] for value in grid]
     best = int(np.argmin(scores))
     low = grid[max(best - 1, 0)]
