@@ -21,6 +21,12 @@ $$
 The offset moves fast neutrons' dips more than slow ones': 1 µs moves a
 5 eV dip by 0.3 % and a 300 eV dip by 2 % on a 23 m flight path.
 
+Each instrument has a known offset, its `time_offset`: 0.75 µs for nGEM
+and 1 µs for LumaCam. The LumaCam loader converts the frames with it; for
+runs converted by Mantid, the pipeline applies it with the energy scale.
+A saved segmentation holds the offset still to apply, so `nrti-classify`
+applies it too. A fitted offset (below) replaces it.
+
 {meth}`~nrti_analysis.NRTIAnalysis.calibrate_energy` (`calibrate=True`, or
 `nrti-classify --calibrate`) finds $s$ from the run's own dips:
 
