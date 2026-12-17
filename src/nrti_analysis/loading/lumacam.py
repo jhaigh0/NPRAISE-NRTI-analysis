@@ -13,6 +13,10 @@ proportion to the overlap, as Mantid's ``Rebin`` does for the nGEM runs.
 The default grid has the nGEM runs' step and runs from the lowest energy
 the frames reach to :data:`MAX_ENERGY`.
 
+The beam pulses in the log do not always follow the beam the run had, so
+a run's proton charge is read instead from the cycle's run list (the
+``.xlsx`` the ISIS journal gives) when one is kept beside the run folders.
+
 Example::
 
     run = load_lumacam("example-data/LumaCam/27376")
@@ -22,6 +26,9 @@ Example::
 from __future__ import annotations
 
 import struct
+import xml.etree.ElementTree as ET
+import zipfile
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +45,8 @@ __all__ = [
     "frame_width",
     "is_lumacam_run",
     "load_lumacam",
+    "read_proton_charge",
+    "read_run_list",
     "read_tiff_stack",
     "read_triggers",
     "rebin_frames",
@@ -185,6 +194,72 @@ def read_triggers(path: str | Path) -> int | None:
     return triggers
 
 
+def read_run_list(path: str | Path) -> dict[str, float]:
+    """The proton charge of each run in a run list, in uAh.
+
+    A run list is the ``.xlsx`` the ISIS journal gives for a cycle: a row per
+    run of its number, title, proton charge (uAh), duration, start, end and
+    cycle, without a header, wherever its columns start.
+    """
+    path = Path(path)
+    return dict(_run_list(path, path.stat().st_mtime))
+
+
+@lru_cache(maxsize=8)
+def _run_list(path: Path, modified: float) -> tuple[tuple[str, float], ...]:
+    main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with zipfile.ZipFile(path) as book:
+        names = book.namelist()
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            root = ET.fromstring(book.read("xl/sharedStrings.xml"))
+            shared = [
+                "".join(t.text or "" for t in item.iter(main + "t"))
+                for item in root.iter(main + "si")
+            ]
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+    charges = {}
+    for row in sheet.iter(main + "row"):
+        values = []
+        for cell in row.iter(main + "c"):
+            kind, value = cell.get("t"), cell.find(main + "v")
+            if kind == "inlineStr":
+                values.append("".join(t.text or "" for t in cell.iter(main + "t")))
+            elif value is None or value.text is None:
+                values.append("")
+            elif kind == "s":
+                values.append(shared[int(value.text)])
+            else:
+                values.append(value.text)
+        values = [value.strip() for value in values if value.strip()]
+        # the run number, its title, then its proton charge
+        if len(values) >= 3 and values[0].isdigit():
+            try:
+                charges[values[0]] = float(values[2])
+            except ValueError:
+                continue
+    return tuple(charges.items())
+
+
+def read_proton_charge(path: str | Path) -> float | None:
+    """A run's proton charge in uAh, from a run list beside its folder, or None.
+
+    The run lists are the ``.xlsx`` files in the folder that holds the run's
+    folder (see :func:`read_run_list`); the run is found by the name of its
+    folder.
+    """
+    path = Path(path)
+    run = path if path.is_dir() else path.parent.parent
+    for candidate in sorted(run.parent.glob("*.xlsx")):
+        try:
+            charge = read_run_list(candidate).get(run.name)
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile, ET.ParseError):
+            continue
+        if charge is not None and charge > 0.0:
+            return charge
+    return None
+
+
 def frame_width(n_frames: int, instrument: Instrument) -> float:
     """The width of a run's time frames, in seconds.
 
@@ -317,6 +392,10 @@ def load_lumacam(
     """Load a LumaCam run as counts in energy bins.
 
     The frames are read one at a time, and only those that reach the bins.
+    The beam the run had is its proton charge when a run list beside its
+    folder gives it (:func:`read_proton_charge`), and the beam pulses its
+    log records otherwise; the pulses the camera counts do not always
+    follow the beam.
 
     Args:
         path: The run's directory, or its image file.
@@ -328,9 +407,9 @@ def load_lumacam(
 
     Returns:
         A :class:`~nrti_analysis.analysis.segmentation.LoadedRun`: counts
-        (rows, cols, bins), the detector shape, the bin edges, the number of
-        beam pulses as its frames (None if the log is missing), and the
-        instrument, flight path and frame width.
+        (rows, cols, bins), the detector shape, the bin edges, the beam it
+        had (None if neither a run list nor the log gives it), the
+        instrument, flight path and frame width, and the beam's unit.
     """
     from nrti_analysis.analysis.segmentation import LoadedRun, RunGeometry
 
@@ -354,10 +433,14 @@ def load_lumacam(
         start, stop = shares.indptr[frame], shares.indptr[frame + 1]
         for bin_, share in zip(shares.indices[start:stop], shares.data[start:stop]):
             counts[bin_] += np.float32(share) * page
+    beam, unit = read_proton_charge(path), "uAh"
+    if beam is None:
+        beam, unit = read_triggers(path), "triggers"
     return LoadedRun(
         np.ascontiguousarray(counts.T).reshape(rows, cols, -1),
         (rows, cols),
         x_bins,
-        read_triggers(path),
+        beam,
         RunGeometry(instrument, length, instrument.time_offset, width),
+        unit,
     )

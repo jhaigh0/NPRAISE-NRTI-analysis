@@ -3,13 +3,19 @@
 import struct
 import tempfile
 import unittest
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
 from nrti_analysis.analysis.energy_calibration import run_instrument
-from nrti_analysis.analysis.segmentation import _load_counts
+from nrti_analysis.analysis.segmentation import (
+    LoadedRun,
+    RunGeometry,
+    _load_counts,
+    run_exposure,
+)
 from nrti_analysis.instrument import LUMACAM, NGEM, get_instrument
 from nrti_analysis.loading.lumacam import (
     MAX_ENERGY,
@@ -19,6 +25,8 @@ from nrti_analysis.loading.lumacam import (
     frame_width,
     is_lumacam_run,
     load_lumacam,
+    read_proton_charge,
+    read_run_list,
     read_tiff_stack,
     read_triggers,
     rebin_frames,
@@ -59,6 +67,32 @@ def write_tiff(path: Path, stack: np.ndarray, big_endian: bool = False) -> None:
     path.write_bytes(bytes(out))
 
 
+def write_run_list(path: Path, rows, first_column: str = "C") -> None:
+    """Write rows of (run, title, uAh) as the ISIS journal's .xlsx gives them."""
+    titles = [title for _, title, _ in rows]
+    columns = [chr(ord(first_column) + i) for i in range(3)]
+    cells = "".join(
+        f'<row r="{r}">'
+        f'<c r="{columns[0]}{r}"><v>{run}</v></c>'
+        f'<c r="{columns[1]}{r}" t="s"><v>{r - 2}</v></c>'
+        f'<c r="{columns[2]}{r}"><v>{charge}</v></c>'
+        "</row>"
+        for r, (run, _, charge) in enumerate(rows, start=2)
+    )
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    with zipfile.ZipFile(path, "w") as book:
+        book.writestr(
+            "xl/sharedStrings.xml",
+            f'<sst xmlns="{main}">'
+            + "".join(f"<si><t>{title}</t></si>" for title in titles)
+            + "</sst>",
+        )
+        book.writestr(
+            "xl/worksheets/sheet1.xml",
+            f'<worksheet xmlns="{main}"><sheetData>{cells}</sheetData></worksheet>',
+        )
+
+
 def make_run(directory: Path, stack: np.ndarray, triggers: int | None = 100) -> Path:
     (directory / "final").mkdir(parents=True)
     write_tiff(directory / "final" / "image", stack)
@@ -93,6 +127,45 @@ class LogTests(unittest.TestCase):
             run = make_run(Path(folder) / "1", np.ones((2, 2, 3)), triggers=17222)
             self.assertEqual(read_triggers(run), 17222)
             self.assertEqual(read_triggers(run / "final" / "image"), 17222)
+
+    def test_the_run_list_gives_each_runs_proton_charge(self):
+        rows = [
+            (28888, "Lumacam_Empty_1", 20.1557),
+            (28891, "Lumacam_Ta_Foil_1", 20.0863),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            for column in ("B", "C"):  # the columns start where they like
+                path = Path(folder) / f"list{column}.xlsx"
+                write_run_list(path, rows, column)
+                self.assertEqual(
+                    read_run_list(path), {"28888": 20.1557, "28891": 20.0863}
+                )
+
+    def test_a_runs_beam_is_its_proton_charge_when_a_run_list_has_it(self):
+        stack = np.ones((2, 2, 2000), dtype=np.uint32)
+        with tempfile.TemporaryDirectory() as folder:
+            listed = make_run(Path(folder) / "28891", stack, triggers=24024)
+            unlisted = make_run(Path(folder) / "28892", stack, triggers=25456)
+            write_run_list(
+                Path(folder) / "Lumacam_26_4.xlsx", [(28891, "Ta_Foil_1", 20.0863)]
+            )
+            self.assertEqual(read_proton_charge(listed), 20.0863)
+            self.assertEqual(read_proton_charge(listed / "final" / "image"), 20.0863)
+            self.assertIsNone(read_proton_charge(unlisted))
+            run = load_lumacam(listed)
+            other = load_lumacam(unlisted)
+        self.assertEqual((run.frames, run.beam_unit), (20.0863, "uAh"))
+        self.assertEqual((other.frames, other.beam_unit), (25456, "triggers"))
+        # a pair whose beams are in different units has no exposure to give
+        with self.assertRaises(ValueError):
+            run_exposure(run, other)
+
+    def test_the_exposure_is_the_ratio_of_the_beams(self):
+        def run(beam, unit="uAh"):
+            return LoadedRun(np.ones(1), None, None, beam, RunGeometry(), unit)
+
+        self.assertAlmostEqual(run_exposure(run(30.0), run(20.0)), 1.5)
+        self.assertEqual(run_exposure(run(None), run(20.0)), 1.0)
 
     def test_a_run_without_a_log_has_no_triggers(self):
         with tempfile.TemporaryDirectory() as folder:

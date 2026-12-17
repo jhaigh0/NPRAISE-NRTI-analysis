@@ -99,6 +99,7 @@ from nrti_analysis.analysis.segmentation import (
     load_normalised,
     normalised_workspace,
     plot_segmentation,
+    run_exposure,
     save_segmentation,
     segment,
     segment_normalised,
@@ -137,8 +138,8 @@ class NRTIAnalysis:
         shape: The detector rows and columns, when it cannot be read from
             the run. A square detector is assumed otherwise.
         exposure: The sample run's exposure relative to the empty run's.
-            By default the ratio of their good frames, or 1 if they are
-            not logged.
+            By default the ratio of the beam each had (good frames, or a
+            LumaCam run's proton charge), or 1 if it is not logged.
         l2: The sample-detector distance (m) used to convert a
             ``normalised`` map from time of flight to energy. By default the
             instrument's.
@@ -418,11 +419,7 @@ class NRTIAnalysis:
             x_bins, geometry = sample.x_bins, sample.geometry
             exposure = self.exposure
             if exposure is None:
-                exposure = (
-                    sample.frames / empty.frames
-                    if sample.frames and empty.frames
-                    else 1.0
-                )
+                exposure = run_exposure(sample, empty)
             self._say(
                 f"exposure of the sample run relative to the empty run: {exposure:.4f}"
             )

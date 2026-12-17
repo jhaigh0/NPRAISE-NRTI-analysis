@@ -1954,8 +1954,12 @@ class LoadedRun(NamedTuple):
         counts: One row of counts per pixel, or an image (rows, cols, bins).
         shape: The detector rows and columns, or None.
         x_bins: The energy bin edges (meV), or None.
-        frames: The good frames, or None when they are not logged.
+        frames: How much beam the run had, or None when it is not logged:
+            its good frames, or for a LumaCam run its proton charge or the
+            beam pulses its camera recorded.
         geometry: The instrument and flight path the file names.
+        beam_unit: What ``frames`` counts: ``"frames"``, ``"uAh"`` or
+            ``"triggers"``.
     """
 
     counts: np.ndarray
@@ -1963,6 +1967,25 @@ class LoadedRun(NamedTuple):
     x_bins: np.ndarray | None
     frames: float | None
     geometry: RunGeometry
+    beam_unit: str = "frames"
+
+
+def run_exposure(sample: LoadedRun, empty: LoadedRun) -> float:
+    """The sample run's exposure relative to the empty run's.
+
+    The ratio of the beam each had, or 1 when either does not log it.
+
+    Raises:
+        ValueError: If the two runs log their beam in different units.
+    """
+    if not sample.frames or not empty.frames:
+        return 1.0
+    if sample.beam_unit != empty.beam_unit:
+        raise ValueError(
+            f"The sample run's beam is in {sample.beam_unit} and the empty "
+            f"run's in {empty.beam_unit}; give the exposure."
+        )
+    return sample.frames / empty.frames
 
 
 def workspace_run(ws) -> LoadedRun:
@@ -2182,7 +2205,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=float,
         default=None,
         help="The sample run's exposure relative to the empty run's. By default the ratio "
-        "of their good frames, or 1 if they are not logged.",
+        "of the beam each had (good frames, or a LumaCam run's proton charge), or 1 if "
+        "it is not logged.",
     )
     defaults = SegmentationConfig()
     parser.add_argument(
@@ -2251,9 +2275,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         shape = tuple(args.shape) if args.shape else sample.shape
         exposure = args.exposure
         if exposure is None:
-            exposure = (
-                sample.frames / empty.frames if sample.frames and empty.frames else 1.0
-            )
+            try:
+                exposure = run_exposure(sample, empty)
+            except ValueError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
         print(f"exposure of the sample run relative to the empty run: {exposure:.4f}")
         result = segment(sample.counts, empty.counts, shape, config, exposure)
     instrument = (
