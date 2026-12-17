@@ -86,11 +86,12 @@ An instrument is an {class}`~nrti_analysis.instrument.Instrument` in
   run is recognised.
 - **`source_distance` and `detector_distance`:** the geometry its runs are
   converted to energy with, used when a run's file has none.
-- **`time_bin` and `moderator_pulse`:** the raw time-of-flight bin width and
-  the moderator's pulse width.
-- **`detector_width`:** the detector's own resolution. Measure it from a
-  gold-foil run with `scripts/calibrate_resolution.py`, which fits the
-  60.29 eV resonance.
+- **`detector_width`, `moderator_pulse` and `time_bin`:** the resolution: a
+  constant relative width, a spread of times of flight, and the raw
+  time-of-flight bin width (0 when the runs' energy bins are their only
+  binning). Measure the first two with `scripts/measure_resolution.py` from
+  standards with many sharp, isolated dips, such as gold, tantalum, indium
+  and mercury.
 - **`detector_bank`:** the Mantid component whose pixels make the image.
 - **`flux`:** an empty-beam run of the instrument (an `.npz` of `x_bins`
   and `counts`), used where a run has no empty run of its own.

@@ -77,13 +77,13 @@ transmission law the correlation is **+0.98 to +0.998**.
 | 5 | Poisson counts for the sample and the empty beam, following the flux, and their ratio |
 | 6 | The classifier input is the raw transmission |
 
-The instrument resolution is the quadrature sum of the time-of-flight
-binning, the moderator pulse, the rebinning and the detector. The
-detector width is 0.775 % (`FORWARD_DETECTOR_WIDTH`), calibrated with
-this model by `scripts/calibrate_resolution.py` on the 60.29 eV resonance of
-gold. The fitting code in [`fit_endf.py`](fit_endf.md) still smooths
-the cross-section, and uses the 0.674 % that was calibrated with that
-model.
+The instrument resolution is the quadrature sum of a constant relative
+width, a spread of times of flight (which gives a width growing as
+$\sqrt{E}$), the time-of-flight binning and the rebinning, with the
+instrument's values (see `nrti_analysis.instrument`). For nGEM these are
+0.20 % and 0.25 µs, measured from the widths of single dips in the
+standards. The fitting code in [`fit_endf.py`](fit_endf.md) uses the same
+resolution but still smooths the cross-section.
 
 ### The nuisance parameters
 

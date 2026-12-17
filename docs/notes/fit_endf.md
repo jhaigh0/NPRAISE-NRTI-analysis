@@ -158,8 +158,9 @@ almost none — see §5. Both are dropped and reported in `result.excluded`.
 
 ### Step 5 — Broaden the templates, then sample back
 
-The resolution of the instrument has been **measured**, from the gold
-foil standard, so it does not have to be guessed. The model is
+The resolution of the instrument has been **measured**, from the widths
+of single dips in the standards, so it does not have to be guessed. The
+model is
 
 ````text
 σ_total(E) = √( σ_detector² + σ_tof(E)² + σ_pulse(E)² + σ_rebin² + σ_doppler(E)² )
@@ -167,14 +168,13 @@ foil standard, so it does not have to be guessed. The model is
 
 | Term | Source | Size |
 | --- | --- | --- |
-| `σ_tof(E)` | the 1 µs time-of-flight bins | 0.265 % at 60 eV, growing as √E |
-| `σ_pulse(E)` | the ~400 ns initial neutron pulse | 0.367 % at 60 eV, growing as √E |
+| `σ_tof(E)` | the raw time-of-flight bins | 0 for nGEM runs, whose energy bins are their only binning |
+| `σ_pulse(E)` | the spread of times of flight (0.25 µs) | 0.23 % at 60 eV, growing as √E |
 | `σ_doppler(E)` | the thermal motion of the sample nuclei | 0.207 % at 60 eV, shrinking as 1/√E |
 | `σ_rebin` | the 0.5 % analysis grid | 0.144 %, constant |
-| `σ_detector` | the detector itself | **0.674 %**, measured, constant |
+| `σ_detector` | the constant part | **0.20 %**, measured, constant |
 
-giving a total relative resolution of **0.850 % at 60 eV**, which is the
-quantity measured directly as a single Gaussian.
+The instrument's values are in `nrti_analysis.instrument`.
 
 The flight path is the distance from the moderator to the detector, which is
 **23.43 m** — the 22.8 m the conversion moves the source to, plus the 0.63 m
@@ -192,11 +192,10 @@ Three details matter and two of them were wrong before:
 - **The analysis grid is a broadening term of its own.** The data are binned
   onto a grid whose bins are 0.5 % wide in log energy, and binning averages
   the spectrum over that width.
-- **The neutrons arrive with a spread of times.** The neutrons leave the
-  spallation target moderated in a small water moderator, and they reach the
-  detector spread over about 400 ns. That is a time uncertainty like the
-  time-of-flight binning, so it gives a resolution that grows as √E and it
-  is added in quadrature with the binning.
+- **The neutrons arrive with a spread of times.** The moderator pulse and
+  any other timing spread are a time uncertainty like the time-of-flight
+  binning, so they give a resolution that grows as √E and are added in
+  quadrature with the binning.
 - **The sample nuclei are moving.** The Doppler broadening of the resonance
   is `√(2 k_B T m_n / (m_t E))`, so it is the one term that *shrinks* as the
   energy rises. It is applied **per element**, using the mass of the
@@ -210,36 +209,21 @@ The Doppler term needs the temperature of the sample. It is taken from the
 not give one. It can be overridden on the command line with
 `--temperature`, and switched off entirely with `--no-doppler`.
 
-The measurement was made by `scripts/calibrate_resolution.py`, from the `Gold_Id`
-run and the empty-beam run before it. The probe is the 60.2914 eV
-resonance of gold-197, because it is both strong and sharp; the 4.900 eV
-resonance, which is far stronger, is useless, because it is 2.8 % wide
-intrinsically and saturates.
-
-There is only **one** usable probe in this data, and that is a property
-of the sample rather than of the method: the 4.900 eV resonance
-saturates, the 58.0780 eV one overlaps the 60.2914 eV one, and the
-451.1114 eV one has only seventeen counts per pixel and is lost in the
-noise. One probe measures the **total** width at that energy, but it
-cannot separate a constant term from a different coefficient of √E.
-The split is therefore taken from the geometry of the instrument: the
-width of the time-of-flight bin is known from the acquisition and is
-held fixed, and the detector takes what is left.
-
-The detector's resolution does not depend on the energy, so the one number
-describes the whole range. **Only one broadening option is tried**, which
-is why the fit is quick.
+The measurement was made by `scripts/measure_resolution.py`. Each
+single, isolated dip of the fit of each standard is refitted with its own
+Gaussian width, on top of the Doppler broadening and the analysis grid,
+and the widths of all the dips (121 from 2 to 330 eV, in the Au, Ta, In
+and Hg standards) are fitted as a constant term and a spread of times. A
+single dip measures only the total width at its energy; the dips across
+the range separate the two terms.
 
 :::{note}
 The paper that describes this instrument quotes the resolution of the
 *beamline* as `ΔE/E = 4·10⁻⁴·√E`, from 4·10⁻⁴ at 1 eV to 4·10⁻² at
 10 keV. That estimate, taken from Schillebeeckx *et al.* (JRC, 2014),
-corresponds to a time uncertainty of about 340 ns — very close to the
-400 ns moderator pulse on its own. It does **not** include the
-detector's own resolution or the analysis grid, so it is not directly
-comparable with the total measured here: it is smaller at low energy,
-where the constant terms dominate, and comparable at high energy, where
-the √E terms dominate.
+corresponds to a time uncertainty of about 340 ns, against the 0.25 µs
+measured here. It does **not** include the constant term or the analysis
+grid, so it is not directly comparable with the total measured here.
 :::
 
 :::{important}
@@ -577,16 +561,10 @@ any change to the model.
   the instrument's resolution and not be blended with a neighbour's
   resonance.
 - **The resolution is measured, not modelled from first principles.** The
-  total relative resolution of 0.850 % at 60 eV was calibrated from a gold
-  foil run (`scripts/calibrate_resolution.py`), which splits it into 0.265 % from
-  the time-of-flight binning, 0.367 % from the moderator pulse, 0.207 %
-  from the Doppler broadening of the sample, 0.144 %
-  from the analysis grid and 0.674 %
-  from the detector. The detector term is assumed constant with energy,
-  because there was no data to measure it at more than one energy. The
-  calibration used the 60.2914 eV gold resonance: the strong 4.8997 eV
-  resonance is 2.78 % wide intrinsically and saturates, so it cannot
-  resolve the instrument.
+  widths of single dips from 4 to 330 eV in the standards
+  (`scripts/measure_resolution.py`) give a constant term of 0.20 % and a
+  spread of times of 0.25 µs, so 0.30 % at 60 eV and 0.55 % at 300 eV
+  before the Doppler broadening.
 - **Fitting the resolution instead of measuring it does not work.** A
   search over the width finds a different answer for every sample: the
   three standards prefer resolutions that differ by a factor of 2.3, which
