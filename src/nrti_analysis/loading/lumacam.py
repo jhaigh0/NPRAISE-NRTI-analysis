@@ -3,12 +3,15 @@
 A LumaCam run is a directory holding ``final/image``, a multi-page TIFF with
 one image of counts per time-of-flight frame, and ``log.txt``, the log of
 the event reconstruction, whose last line gives the number of beam pulses
-recorded ("External Triggers"). The frames are converted to energy with the
-instrument's frame width, time offset and flight path, and their counts are
-shared out over a log grid of energy bins in proportion to the overlap, as
-Mantid's ``Rebin`` does for the nGEM runs. The default grid has the nGEM
-runs' step and runs from the lowest energy the frames reach to
-:data:`MAX_ENERGY`.
+recorded ("External Triggers"). Neither says how wide the frames are, nor
+how many there are or how large the images: the frames span the
+instrument's ``frame_range``, so their width is that over their number
+(:func:`frame_width`), unless it is given. The frames are converted to
+energy with that width and the instrument's time offset and flight path,
+and their counts are shared out over a log grid of energy bins in
+proportion to the overlap, as Mantid's ``Rebin`` does for the nGEM runs.
+The default grid has the nGEM runs' step and runs from the lowest energy
+the frames reach to :data:`MAX_ENERGY`.
 
 Example::
 
@@ -32,6 +35,7 @@ __all__ = [
     "default_grid",
     "energy_grid",
     "frame_energies",
+    "frame_width",
     "is_lumacam_run",
     "load_lumacam",
     "read_tiff_stack",
@@ -85,14 +89,13 @@ def _log_path(path: Path) -> Path:
     return path.parent.parent / "log.txt"
 
 
-def read_tiff_stack(path: str | Path) -> np.ndarray:
-    """The images of an uncompressed multi-page TIFF, as (rows, cols, pages).
+def _tiff_pages(path: Path) -> tuple[list[dict], np.dtype, int, int]:
+    """The tags of each page of an uncompressed multi-page TIFF, its type and size.
 
     Raises:
         ValueError: If the file is not a TIFF, is compressed, or its pages
             differ in size or type.
     """
-    path = Path(path)
     with open(path, "rb") as file:
         order = file.read(2)
         if order not in (b"II", b"MM"):
@@ -139,17 +142,33 @@ def read_tiff_stack(path: str | Path) -> np.ndarray:
     if any(layout(tags) != layout(pages[0]) for tags in pages):
         raise ValueError(f"The pages of '{path}' differ in size or type.")
     dtype = np.dtype(_DTYPES[(sample_format, bits)]).newbyteorder(end)
+    return pages, dtype, height, width
+
+
+def _read_page(raw, tags: dict, dtype: np.dtype, height: int, width: int):
+    """One page of a TIFF, from the memory map of its file."""
+    data = b"".join(
+        raw[start : start + length].tobytes()
+        for start, length in zip(tags[273], tags[279])
+    )
+    if len(data) != width * height * dtype.itemsize:
+        raise ValueError("A page of the TIFF has the wrong size.")
+    return np.frombuffer(data, dtype=dtype).reshape(height, width)
+
+
+def read_tiff_stack(path: str | Path) -> np.ndarray:
+    """The images of an uncompressed multi-page TIFF, as (rows, cols, pages).
+
+    Raises:
+        ValueError: If the file is not a TIFF, is compressed, or its pages
+            differ in size or type.
+    """
+    path = Path(path)
+    pages, dtype, height, width = _tiff_pages(path)
     raw = np.memmap(path, dtype=np.uint8, mode="r")
     stack = np.empty((height, width, len(pages)), dtype=dtype.newbyteorder("="))
-    size = width * height * dtype.itemsize
     for index, tags in enumerate(pages):
-        data = b"".join(
-            raw[start : start + length].tobytes()
-            for start, length in zip(tags[273], tags[279])
-        )
-        if len(data) != size:
-            raise ValueError(f"Page {index} of '{path}' has the wrong size.")
-        stack[:, :, index] = np.frombuffer(data, dtype=dtype).reshape(height, width)
+        stack[:, :, index] = _read_page(raw, tags, dtype, height, width)
     return stack
 
 
@@ -166,26 +185,42 @@ def read_triggers(path: str | Path) -> int | None:
     return triggers
 
 
+def frame_width(n_frames: int, instrument: Instrument) -> float:
+    """The width of a run's time frames, in seconds.
+
+    The instrument's ``frame_range`` over the number of frames, or its
+    ``time_bin`` when it has no ``frame_range``.
+    """
+    if instrument.frame_range > 0.0:
+        return instrument.frame_range / n_frames
+    return instrument.time_bin
+
+
 def frame_energies(
-    n_frames: int, instrument: Instrument, flight_path: float | None = None
+    n_frames: int,
+    instrument: Instrument,
+    flight_path: float | None = None,
+    width: float | None = None,
 ) -> np.ndarray:
     """The energy at each edge of the time frames, in eV.
 
-    Frame ``i`` spans ``time_offset + i * time_bin`` to one ``time_bin``
-    later. Edges at or before time zero are NaN.
+    Frame ``i`` spans ``time_offset + i * width`` to one ``width`` later.
+    Edges at or before time zero are NaN.
 
     Args:
         n_frames: The number of frames.
-        instrument: The instrument, for its frame width and time offset.
+        instrument: The instrument, for its time offset (and frame width).
         flight_path: The flight path in metres; the instrument's by default.
+        width: The width of a frame in seconds; by default
+            :func:`frame_width`.
 
     Returns:
         ``n_frames + 1`` energies, falling with time.
     """
     length = instrument.flight_path if flight_path is None else flight_path
-    times = (
-        instrument.time_offset + np.arange(n_frames + 1) * instrument.time_bin
-    ) * 1e6
+    if width is None:
+        width = frame_width(n_frames, instrument)
+    times = (instrument.time_offset + np.arange(n_frames + 1) * width) * 1e6
     with np.errstate(divide="ignore"):
         energies = _ENERGY_CONSTANT * (length / times) ** 2
     energies[times <= 0.0] = np.nan
@@ -217,7 +252,10 @@ def energy_grid(
 
 
 def default_grid(
-    n_frames: int, instrument: Instrument, flight_path: float | None = None
+    n_frames: int,
+    instrument: Instrument,
+    flight_path: float | None = None,
+    width: float | None = None,
 ) -> np.ndarray:
     """The default bin edges of a run, in meV.
 
@@ -226,10 +264,12 @@ def default_grid(
 
     Args:
         n_frames: The number of frames.
-        instrument: The instrument, for its frame width and time offset.
+        instrument: The instrument, for its time offset (and frame width).
         flight_path: The flight path in metres; the instrument's by default.
+        width: The width of a frame in seconds; by default
+            :func:`frame_width`.
     """
-    lowest = float(frame_energies(n_frames, instrument, flight_path)[-1])
+    lowest = float(frame_energies(n_frames, instrument, flight_path, width)[-1])
     return energy_grid((lowest, MAX_ENERGY))
 
 
@@ -272,38 +312,52 @@ def load_lumacam(
     instrument: str | Instrument | None = "lumacam",
     flight_path: float | None = None,
     x_bins: np.ndarray | None = None,
+    width: float | None = None,
 ):
     """Load a LumaCam run as counts in energy bins.
+
+    The frames are read one at a time, and only those that reach the bins.
 
     Args:
         path: The run's directory, or its image file.
         instrument: The instrument, for the frame timing and geometry.
         flight_path: The flight path in metres, if not the instrument's.
         x_bins: The energy bin edges in meV; by default :func:`default_grid`.
+        width: The width of a frame in seconds; by default
+            :func:`frame_width`.
 
     Returns:
         A :class:`~nrti_analysis.analysis.segmentation.LoadedRun`: counts
         (rows, cols, bins), the detector shape, the bin edges, the number of
         beam pulses as its frames (None if the log is missing), and the
-        instrument and flight path.
+        instrument, flight path and frame width.
     """
     from nrti_analysis.analysis.segmentation import LoadedRun, RunGeometry
 
     path = Path(path)
     instrument = get_instrument(instrument)
     length = instrument.flight_path if flight_path is None else float(flight_path)
-    stack = read_tiff_stack(_image_path(path))
-    rows, cols, n_frames = stack.shape
+    image = _image_path(path)
+    pages, dtype, rows, cols = _tiff_pages(image)
+    n_frames = len(pages)
+    if width is None:
+        width = frame_width(n_frames, instrument)
     if x_bins is None:
-        x_bins = default_grid(n_frames, instrument, length)
+        x_bins = default_grid(n_frames, instrument, length, width)
     x_bins = np.asarray(x_bins, dtype=float)
-    shares = rebin_frames(frame_energies(n_frames, instrument, length), x_bins)
-    counts = stack.reshape(rows * cols, n_frames).astype(np.float32) @ shares
-    counts = np.asarray(counts, dtype=np.float32).reshape(rows, cols, -1)
+    shares = rebin_frames(frame_energies(n_frames, instrument, length, width), x_bins)
+    raw = np.memmap(image, dtype=np.uint8, mode="r")
+    counts = np.zeros((len(x_bins) - 1, rows * cols), dtype=np.float32)
+    for frame in np.flatnonzero(np.diff(shares.indptr)):
+        page = _read_page(raw, pages[frame], dtype, rows, cols).ravel()
+        page = page.astype(np.float32)
+        start, stop = shares.indptr[frame], shares.indptr[frame + 1]
+        for bin_, share in zip(shares.indices[start:stop], shares.data[start:stop]):
+            counts[bin_] += np.float32(share) * page
     return LoadedRun(
-        counts,
+        np.ascontiguousarray(counts.T).reshape(rows, cols, -1),
         (rows, cols),
         x_bins,
         read_triggers(path),
-        RunGeometry(instrument, length, instrument.time_offset),
+        RunGeometry(instrument, length, instrument.time_offset, width),
     )

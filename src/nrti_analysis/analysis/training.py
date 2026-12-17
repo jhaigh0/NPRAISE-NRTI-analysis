@@ -823,8 +823,8 @@ def calibrate_thresholds(
 def main(argv: Sequence[str] | None = None) -> int:
     """Train a network for the energy bins and instrument of a segmentation."""
     from nrti_analysis.analysis.energy_calibration import (
-        instrument_name_of,
         run_flux,
+        run_instrument,
         used_flight_path_of,
     )
     from nrti_analysis.analysis.segmentation import load_sections
@@ -926,7 +926,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             data["x_bins"],
             args.elements,
             flux=run_flux(data),
-            instrument=instrument_name_of(data),
+            instrument=run_instrument(data),
             flight_path=used_flight_path_of(data),
             per_element=args.per_element,
             mean_elements=args.mean_elements,

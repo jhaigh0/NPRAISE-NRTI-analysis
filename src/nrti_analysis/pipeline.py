@@ -414,7 +414,7 @@ class NRTIAnalysis:
             )
         else:
             sample = _counts(self.sample, self.sample_key)
-            empty = _counts(self.empty, self.empty_key)
+            empty = _counts(self.empty, self.empty_key, sample.x_bins)
             x_bins, geometry = sample.x_bins, sample.geometry
             exposure = self.exposure
             if exposure is None:
@@ -459,6 +459,7 @@ class NRTIAnalysis:
             instrument=instrument.name,
             used_flight_path=used,
             time_offset=instrument.time_offset - geometry.time_offset,
+            time_bin=geometry.time_bin,
             settings=self.settings(),
         )
 
@@ -649,10 +650,16 @@ class NRTIAnalysis:
         return self._cache[key]
 
     def _instrument(self, result: AnalysisResult) -> Instrument:
-        """The instrument of a run: the one given to the analysis, or the run's."""
-        if self.instrument is not None:
-            return get_instrument(self.instrument)
-        return get_instrument(result.instrument)
+        """The instrument of a run: the one given to the analysis, or the run's.
+
+        Its ``time_bin`` is the run's frame width when the run's file set one.
+        """
+        instrument = get_instrument(
+            self.instrument if self.instrument is not None else result.instrument
+        )
+        if result.time_bin is not None:
+            instrument = replace(instrument, time_bin=result.time_bin)
+        return instrument
 
     def _say(self, *args) -> None:
         if self.verbose:
@@ -744,6 +751,8 @@ class AnalysisResult:
         instrument: The name of the instrument the run is from.
         used_flight_path: The flight path the run's energies were converted
             with, in metres.
+        time_bin: The width of the run's time frames, in seconds, when its
+            file set it (it replaces the instrument's).
         settings: The settings of the analysis.
     """
 
@@ -758,6 +767,7 @@ class AnalysisResult:
     cnn_classes: list[str] | None = None
     instrument: str | None = None
     used_flight_path: float | None = None
+    time_bin: float | None = None
     settings: dict = field(default_factory=dict)
 
     def __repr__(self) -> str:
@@ -782,6 +792,7 @@ class AnalysisResult:
             instrument=self.instrument,
             used_flight_path=self.used_flight_path,
             time_offset=self.time_offset,
+            time_bin=self.time_bin,
         )
 
     @property
@@ -908,11 +919,14 @@ def _workspace(value):
     return value
 
 
-def _counts(value, key: str | None) -> LoadedRun:
-    """The counts of a run, and what its file or workspace says about them."""
+def _counts(value, key: str | None, x_bins: np.ndarray | None = None) -> LoadedRun:
+    """The counts of a run, and what its file or workspace says about them.
+
+    A LumaCam run is put on ``x_bins`` when they are given.
+    """
     value = _workspace(value)
     if _is_workspace(value):
         return workspace_run(value)
     if isinstance(value, (str, Path)):
-        return _load_counts(Path(value), key)
+        return _load_counts(Path(value), key, x_bins)
     return LoadedRun(np.asarray(value, dtype=float), None, None, None, RunGeometry())

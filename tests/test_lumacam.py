@@ -8,13 +8,15 @@ from pathlib import Path
 
 import numpy as np
 
+from nrti_analysis.analysis.energy_calibration import run_instrument
 from nrti_analysis.analysis.segmentation import _load_counts
-from nrti_analysis.instrument import LUMACAM, get_instrument
+from nrti_analysis.instrument import LUMACAM, NGEM, get_instrument
 from nrti_analysis.loading.lumacam import (
     MAX_ENERGY,
     default_grid,
     energy_grid,
     frame_energies,
+    frame_width,
     is_lumacam_run,
     load_lumacam,
     read_tiff_stack,
@@ -107,7 +109,7 @@ class EnergyTests(unittest.TestCase):
 
     def test_edges_before_time_zero_have_no_energy(self):
         early = replace(LUMACAM, time_offset=-1.0e-6)
-        edges = frame_energies(10, early)
+        edges = frame_energies(10, early, width=1.0e-6)
         self.assertTrue(np.all(np.isnan(edges[:2])))
         self.assertTrue(np.all(np.diff(edges[2:]) < 0))
 
@@ -115,7 +117,18 @@ class EnergyTests(unittest.TestCase):
         late = replace(LUMACAM, time_offset=LUMACAM.time_offset + 1.0e-6)
         # one frame later is the same as one more microsecond of offset
         np.testing.assert_allclose(
-            frame_energies(10, late), frame_energies(11, LUMACAM)[1:]
+            frame_energies(10, late, width=1.0e-6),
+            frame_energies(11, LUMACAM, width=1.0e-6)[1:],
+        )
+
+    def test_the_frames_span_the_frame_range_however_many_there_are(self):
+        self.assertAlmostEqual(frame_width(2000, LUMACAM), 1.0e-6)
+        self.assertAlmostEqual(frame_width(4000, LUMACAM), 0.5e-6)
+        # an instrument without a frame range keeps its time bin
+        self.assertEqual(frame_width(4000, NGEM), NGEM.time_bin)
+        # so a dip falls at the same time in twice as many frames
+        np.testing.assert_allclose(
+            frame_energies(4000, LUMACAM)[::2], frame_energies(2000, LUMACAM)
         )
 
     def test_a_grid_of_1_to_500_ev_is_the_ngem_grid(self):
@@ -161,11 +174,37 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(run.frames, 100)
         self.assertIs(run.geometry.instrument, LUMACAM)
         self.assertAlmostEqual(run.geometry.flight_path, LUMACAM.flight_path)
+        self.assertAlmostEqual(run.geometry.time_bin, 1.0e-6)
         # every count of a frame wholly below the top of the grid is kept
         edges = frame_energies(2000, LUMACAM)
         inside = np.fmax(edges[:-1], edges[1:]) <= MAX_ENERGY
         self.assertGreaterEqual(run.counts.sum(), stack[:, :, inside].sum() - 1e-3)
         self.assertLessEqual(run.counts.sum(), stack.sum())
+        # the frames are shared out over the bins as the rebinning matrix says
+        shares = rebin_frames(edges, run.x_bins)
+        expected = (stack.reshape(12, 2000).astype(float) @ shares).reshape(4, 3, -1)
+        np.testing.assert_allclose(run.counts, expected, rtol=1e-5)
+
+    def test_a_run_with_more_frames_has_narrower_ones(self):
+        stack = np.ones((2, 2, 4000), dtype=np.uint32)
+        with tempfile.TemporaryDirectory() as folder:
+            run = load_lumacam(make_run(Path(folder) / "1", stack))
+            given = load_lumacam(Path(folder) / "1", width=1.0e-6)
+        self.assertAlmostEqual(run.geometry.time_bin, 0.5e-6)
+        np.testing.assert_allclose(run.x_bins, default_grid(2000, LUMACAM))
+        self.assertAlmostEqual(given.geometry.time_bin, 1.0e-6)
+
+    def test_the_empty_run_is_put_on_the_sample_runs_bins(self):
+        with tempfile.TemporaryDirectory() as folder:
+            sample = make_run(
+                Path(folder) / "1", np.ones((2, 2, 3000), dtype=np.uint32)
+            )
+            empty = make_run(Path(folder) / "2", np.ones((2, 2, 2000), dtype=np.uint32))
+            first = _load_counts(sample, None)
+            second = _load_counts(empty, None, first.x_bins)
+        np.testing.assert_array_equal(second.x_bins, first.x_bins)
+        self.assertEqual(second.counts.shape, first.counts.shape)
+        self.assertAlmostEqual(second.geometry.time_bin, 1.0e-6)
 
     def test_runs_are_recognised_where_counts_are_loaded(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -174,6 +213,18 @@ class LoadTests(unittest.TestCase):
             run = _load_counts(path, None)
         self.assertEqual(run.counts.shape, (2, 2, default_grid(2000, LUMACAM).size - 1))
         self.assertIs(run.geometry.instrument, LUMACAM)
+
+    def test_a_saved_run_keeps_its_frame_width(self):
+        saved = {
+            "spectra_samples": np.ones((1, 3)),
+            "open_beam": np.array([False]),
+            "region_pixels": np.array([4]),
+            "instrument": np.array("lumacam"),
+            "time_bin": np.array(0.5e-6),
+        }
+        self.assertEqual(run_instrument(saved), replace(LUMACAM, time_bin=0.5e-6))
+        del saved["time_bin"]
+        self.assertIs(run_instrument(saved), LUMACAM)
 
 
 class PresetTests(unittest.TestCase):

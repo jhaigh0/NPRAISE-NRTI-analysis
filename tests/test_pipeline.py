@@ -245,6 +245,15 @@ class RunTests(unittest.TestCase):
         self.assertTrue(seen)
         self.assertTrue(all(instrument == wide for instrument in seen))
 
+    def test_the_runs_own_frame_width_replaces_the_instruments(self):
+        result = AnalysisResult(
+            segmentation=None, x_bins=X_BINS, sections=[], instrument="ngem"
+        )
+        analysis = NRTIAnalysis(sample=self.sample, empty=self.empty)
+        self.assertEqual(analysis._instrument(result), NGEM)
+        framed = replace(result, time_bin=0.5e-6)
+        self.assertEqual(analysis._instrument(framed), replace(NGEM, time_bin=0.5e-6))
+
     def test_the_steps_one_at_a_time_give_what_run_gives(self):
         analysis = NRTIAnalysis(sample=self.sample, empty=self.empty, x_bins=X_BINS)
         with mock.patch("nrti_analysis.pipeline.candidate_templates", _fake_templates):

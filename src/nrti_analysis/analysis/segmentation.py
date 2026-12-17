@@ -1676,6 +1676,7 @@ def segmentation_arrays(
     instrument: str | None = None,
     used_flight_path: float | None = None,
     time_offset: float | None = None,
+    time_bin: float | None = None,
 ) -> dict:
     """The regions and their spectra as named arrays.
 
@@ -1690,7 +1691,9 @@ def segmentation_arrays(
     ``pixel_chi2`` and the full-resolution ``section_labels``. When they are
     given, ``instrument`` (its name), ``used_flight_path`` (the flight path
     the energies were converted with, in metres) and ``time_offset`` (the
-    time offset the energies lack, in seconds) are kept too.
+    time offset the energies lack, in seconds) are kept too, and
+    ``time_bin`` (the width of the run's time frames, in seconds) when the
+    run's file set it.
     """
     n = result.n_regions
     section_of_region = np.full(n, -1, dtype=int)
@@ -1735,6 +1738,8 @@ def segmentation_arrays(
         arrays["used_flight_path"] = np.array(float(used_flight_path))
     if time_offset is not None:
         arrays["time_offset"] = np.array(float(time_offset))
+    if time_bin is not None:
+        arrays["time_bin"] = np.array(float(time_bin))
     return arrays
 
 
@@ -1746,6 +1751,7 @@ def save_segmentation(
     instrument: str | None = None,
     used_flight_path: float | None = None,
     time_offset: float | None = None,
+    time_bin: float | None = None,
 ) -> None:
     """Save the regions and their spectra (:func:`segmentation_arrays`) to a ``.npz``."""
     np.savez(
@@ -1756,6 +1762,7 @@ def save_segmentation(
             instrument=instrument,
             used_flight_path=used_flight_path,
             time_offset=time_offset,
+            time_bin=time_bin,
         ),
     )
 
@@ -1772,6 +1779,7 @@ SECTION_ARRAYS = (
     "instrument",
     "used_flight_path",
     "time_offset",
+    "time_bin",
 )
 
 
@@ -1810,11 +1818,14 @@ class RunGeometry(NamedTuple):
             metres, or None when the file does not hold it.
         time_offset: The time offset its energies were converted with, in
             seconds (0 for runs converted by Mantid).
+        time_bin: The width of its time frames, in seconds, when the file
+            sets it, in place of the instrument's ``time_bin``.
     """
 
     instrument: Instrument | None = None
     flight_path: float | None = None
     time_offset: float = 0.0
+    time_bin: float | None = None
 
 
 def workspace_geometry(ws) -> RunGeometry:
@@ -1962,12 +1973,18 @@ def workspace_run(ws) -> LoadedRun:
     )
 
 
-def _load_counts(path: Path, key: str | None) -> LoadedRun:
-    """Load counts from a Mantid file, an array in a .npz file or a LumaCam run."""
+def _load_counts(
+    path: Path, key: str | None, x_bins: np.ndarray | None = None
+) -> LoadedRun:
+    """Load counts from a Mantid file, an array in a .npz file or a LumaCam run.
+
+    A LumaCam run is put on ``x_bins`` when they are given (those of the
+    other run of a pair); the others keep the bins their files hold.
+    """
     from nrti_analysis.loading.lumacam import is_lumacam_run, load_lumacam
 
     if is_lumacam_run(path):
-        return load_lumacam(path)
+        return load_lumacam(path, x_bins=x_bins)
     if path.suffix == ".npz":
         with np.load(path) as data:
             if key is None:
@@ -2226,7 +2243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         try:
             sample = _load_counts(args.sample, args.sample_key)
-            empty = _load_counts(args.empty, args.empty_key)
+            empty = _load_counts(args.empty, args.empty_key, sample.x_bins)
         except (OSError, KeyError, ValueError) as exc:
             print(f"Error: could not load the runs: {exc}", file=sys.stderr)
             return 1
@@ -2251,6 +2268,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         instrument=instrument.name,
         used_flight_path=geometry.flight_path or instrument.flight_path,
         time_offset=instrument.time_offset - geometry.time_offset,
+        time_bin=geometry.time_bin,
     )
     print("\n".join(describe_segmentation(result)))
     if args.plot is not None:

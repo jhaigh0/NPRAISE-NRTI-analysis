@@ -47,7 +47,8 @@ class Instrument:
             metres. With ``source_distance``, the geometry used to convert
             time of flight to energy when a run carries none.
         time_bin: The width of the raw time-of-flight bins, in seconds, or
-            0 when the run's own energy bins are its only binning.
+            0 when the run's own energy bins are its only binning. A run
+            whose file sets its own frame width uses that instead.
         moderator_pulse: The Gaussian spread of the times of flight, in
             seconds: the moderator pulse and any other timing spread.
         detector_width: The part of the energy resolution that is the
@@ -62,6 +63,10 @@ class Instrument:
             seconds. The LumaCam loader applies it when it converts the
             frames to energy; for runs converted elsewhere (by Mantid), the
             pipeline applies it with the energy scale.
+        frame_range: For a camera that saves one image per time frame, the
+            span of time its frames cover, in seconds: a run's frames are
+            this over their number wide. 0 when the frames are always
+            ``time_bin`` wide.
     """
 
     name: str
@@ -74,6 +79,7 @@ class Instrument:
     detector_bank: str
     flux: Path | None
     time_offset: float = 0.0
+    frame_range: float = 0.0
 
     @property
     def flight_path(self) -> float:
@@ -100,12 +106,13 @@ NGEM = Instrument(
     time_offset=0.75e-6,
 )
 
-# The LumaCam event camera on INES. Its runs are saved as one image per
-# 1 us frame. The time offset was measured from the Au, Ta, In and Ag
-# resonances between 1 and 500 eV, whose shifts from ENDF grow with the
-# neutron speed as a 1 us offset makes them. The resolution was measured with
+# The LumaCam event camera on INES. Its runs are saved as one image per time
+# frame, the frames covering 2 ms (2000 frames of 1 us, or 4000 of 0.5 us).
+# The time offset was measured from the Au, Ta, In and Ag resonances between
+# 1 and 500 eV, whose shifts from ENDF grow with the neutron speed as a 1 us
+# offset makes them. The resolution was measured with
 # scripts/measure_resolution.py from the widths of 34 single dips from 4 to
-# 310 eV in four runs (Au, Ta, In, Ag).
+# 310 eV in four runs (Au, Ta, In, Ag) with 1 us frames.
 LUMACAM = Instrument(
     name="lumacam",
     mantid_name="LUMACAM",
@@ -117,6 +124,7 @@ LUMACAM = Instrument(
     detector_bank="",
     flux=_ANALYSIS / "lumacam_flux.npz",
     time_offset=1.0e-6,
+    frame_range=2.0e-3,
 )
 
 INSTRUMENTS = {instrument.name: instrument for instrument in (NGEM, LUMACAM)}

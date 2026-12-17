@@ -64,6 +64,7 @@ from nrti_analysis.analysis.energy_calibration import (
     describe_calibration,
     instrument_name_of,
     rescale,
+    run_instrument,
     segmentation_scale,
     time_offset_of,
     used_flight_path_of,
@@ -575,7 +576,7 @@ def _check_isotopes(
     isotopes = IsotopeTemplates(
         load_sections(path)["x_bins"],
         elements,
-        instrument=instrument_name_of(path),
+        instrument=run_instrument(path),
         flight_path=used_flight_path,
     )
     if isotopes.generator is None:

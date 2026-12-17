@@ -95,6 +95,9 @@ An instrument is an {class}`~nrti_analysis.instrument.Instrument` in
 - **`detector_bank`:** the Mantid component whose pixels make the image.
 - **`flux`:** an empty-beam run of the instrument (an `.npz` of `x_bins`
   and `counts`), used where a run has no empty run of its own.
+- **`frame_range`** (cameras that save one image per time frame): the span
+  of time the frames cover. A run's frame width is this over its number of
+  frames, and replaces `time_bin` for that run.
 
 Runs from Mantid files of that instrument then use it automatically. The
 segmentation defaults were chosen on 128 × 128 pixel images; check them on

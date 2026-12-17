@@ -45,7 +45,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 
@@ -255,6 +255,28 @@ def instrument_name_of(source) -> str | None:
 
     data = load_sections(source)
     return str(data["instrument"]) if "instrument" in data else None
+
+
+def run_instrument(source) -> Instrument:
+    """The instrument of a segmentation's run, with the run's own frame width.
+
+    Args:
+        source: The ``.npz`` file written by ``save_segmentation``, or its
+            arrays.
+
+    Returns:
+        The instrument it names (:data:`nrti_analysis.instrument.DEFAULT` if
+        none), its ``time_bin`` replaced by the run's when it holds one.
+    """
+    from nrti_analysis.analysis.segmentation import load_sections
+
+    data = load_sections(source)
+    instrument = get_instrument(
+        str(data["instrument"]) if "instrument" in data else None
+    )
+    if "time_bin" in data:
+        instrument = replace(instrument, time_bin=float(data["time_bin"]))
+    return instrument
 
 
 def used_flight_path_of(source) -> float:
@@ -837,7 +859,7 @@ class GridTemplates:
 
         return self(
             load_sections(source)["x_bins"],
-            instrument=instrument_name_of(source),
+            instrument=run_instrument(source),
             flight_path=used_flight_path_of(source),
             flux=run_flux(source),
         )
