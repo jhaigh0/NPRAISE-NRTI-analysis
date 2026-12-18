@@ -165,23 +165,26 @@ def resolve_transmission(
 
     Returns:
         The measured transmission, one value per measurement bin, or
-        one row per input row.
+        one row per input row. It is not negative: the rounding of the
+        smoothing is about 1e-16, which can take a black dip below zero.
     """
     step = log_step(energies)
     values = np.asarray(transmission_fine, dtype=float)
     if values.ndim == 1:
         broadened = _broaden_with_sigmas(values, resolution, step)
-        return np.interp(measurement_energies, energies, broadened)
-    return np.stack(
-        [
-            np.interp(
-                measurement_energies,
-                energies,
-                _broaden_with_sigmas(row, resolution, step),
-            )
-            for row in values
-        ]
-    )
+        result = np.interp(measurement_energies, energies, broadened)
+    else:
+        result = np.stack(
+            [
+                np.interp(
+                    measurement_energies,
+                    energies,
+                    _broaden_with_sigmas(row, resolution, step),
+                )
+                for row in values
+            ]
+        )
+    return np.maximum(result, 0.0)
 
 
 def transmission(

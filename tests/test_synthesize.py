@@ -308,7 +308,8 @@ class SyntheticGeneratorTests(unittest.TestCase):
         for density in (1.0e-5, 1.0e-3, 1.0e-2):
             transmission = corrected.transmission(["Ag"], [density])
             self.assertTrue(np.all(np.isfinite(transmission)))
-            self.assertTrue(np.all(transmission > 0.0))
+            # a black dip may transmit nothing
+            self.assertTrue(np.all(transmission >= 0.0))
             self.assertTrue(np.all(transmission <= 1.0 + 1.0e-9))
 
 
