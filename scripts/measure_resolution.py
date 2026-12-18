@@ -61,13 +61,17 @@ def flight_time(energies, length):
 
 
 def template_density(generator, key):
-    """The areal density of a fit's template, from its key ``'Au@1e-03'``."""
-    symbol = key.split("@")[0]
+    """The areal density of a fit's template, from its key ``'Au@1e-03'``.
+
+    The exact density when the element's visible range gives the key again,
+    and otherwise the rounded density in the key.
+    """
+    symbol, rounded = key.split("@")
     found = generator.visible_density_range(symbol)
     for density in np.geomspace(found[0] * 3.0, found[1], 4):
         if key == f"{symbol}@{density:.0e}":
             return float(density)
-    raise KeyError(key)
+    return float(rounded)
 
 
 def width_profile(chi):
